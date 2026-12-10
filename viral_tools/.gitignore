@@ -1,0 +1,6 @@
+backend/.env
+.venv/
+web/node_modules/
+web/dist/
+__pycache__/
+api.log

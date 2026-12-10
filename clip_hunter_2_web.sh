@@ -113,6 +113,7 @@ cat << 'EOF' > viral_tools/web/src/tools.jsx
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
 const STORE_KEY = "viralRadar.clipHunter.v1";
+const LAST_SEARCH_KEY = `${STORE_KEY}.lastSearch`;
 
 /* ---------- presets (edit these to change the defaults) ---------- */
 
@@ -124,8 +125,8 @@ const CATEGORIES = [
   {
     id: "funny_fails", icon: "🤣", label: "Funny Fails",
     seed: "funny fail caught on camera",
-    guidance: "A real, unplanned mishap caught on camera with a clear funny payoff.",
-    brief: "ចង់បាន fail ពិតៗ ដែលកើតឡើងដោយចៃដន្យ ហើយមានចុងបញ្ចប់គួរឲ្យអស់សំណើច។ មិនយក skit រៀបចំ ឬ clip ដែលមានអ្នករបួសធ្ងន់។",
+    guidance: "A real, unplanned funny fail with metadata clues of a high-contrast reversal, instant karma, or absurd chain reaction. Skip generic slips with no twist and unsafe stunts.",
+    brief: "ចង់បាន fail ពិតៗដែលមានសញ្ញាថា ចាប់ផ្ដើមដោយទំនុកចិត្ត រួចបែរជាលទ្ធផលផ្ទុយ ឬមានខ្សែសង្វាក់ហេតុការណ៍ចម្លែក។ រំលងការរអិលដួលធម្មតា និង clip ដែលមានហានិភ័យ របួសធ្ងន់ ឬឈាម។",
     exclude: "compilation, reaction, prank, skit, ai generated, gameplay",
   },
   {
@@ -259,6 +260,46 @@ function loadStore() {
   }
 }
 
+function loadLastSearch() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(LAST_SEARCH_KEY));
+    const data = saved?.data;
+    if (
+      typeof saved?.query !== "string" ||
+      !data?.plan ||
+      !data?.effective ||
+      !data?.stats ||
+      !Array.isArray(data.results) ||
+      !Array.isArray(data.more) ||
+      !Array.isArray(data.rejected) ||
+      !Array.isArray(data.unverified) ||
+      !Array.isArray(data.warnings) ||
+      !Array.isArray(data.filtered?.items)
+    ) return null;
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastSearch(data) {
+  try {
+    window.localStorage.setItem(LAST_SEARCH_KEY, JSON.stringify({ query: data.query, data }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearLastSearch() {
+  try {
+    window.localStorage.removeItem(LAST_SEARCH_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const categoryById = (id) => CATEGORIES.find((c) => c.id === id) || CATEGORIES[0];
 const briefOf = (store, cat) => store.briefs[cat.id] ?? cat.brief;
 const excludeOf = (store, cat) => store.excludes[cat.id] ?? cat.exclude;
@@ -386,9 +427,11 @@ function ClipCard({ clip, rank, liked, hidden, saved, onVote, onSave, onCopy }) 
           <span className="ch-dur">{clockText(clip.duration_seconds)}</span>
         </a>
         <div className="ch-info">
+          {clip.hook ? <p className="ch-hook">🔎 Hook៖ {clip.hook}</p> : null}
           <div className="ch-tags">
             {rank ? <span className="ch-rank">#{rank}</span> : null}
             <span className="ch-platform">{clip.platform === "tiktok" ? "TikTok" : "YouTube"}</span>
+            {clip.visual_status ? <span className="ch-status">{clip.visual_status}</span> : null}
           </div>
           <h3>{clip.title}</h3>
           <p className="ch-meta">{clip.channel}</p>
@@ -404,7 +447,12 @@ function ClipCard({ clip, rank, liked, hidden, saved, onVote, onSave, onCopy }) 
       ) : (
         <p className="ch-warn">⚠ AI មិនទាន់ពិនិត្យ អាចខុសគោលដៅ</p>
       )}
-      {clip.reason ? <p className="ch-reason">🤖 {clip.reason}</p> : null}
+      {clip.twist_hypothesis || clip.reason ? (
+        <p className="ch-reason">🧠 {clip.twist_hypothesis || clip.reason}</p>
+      ) : null}
+      {clip.visual_check ? <p className="ch-meta">👀 ពេលមើល សូមផ្ទៀងផ្ទាត់៖ {clip.visual_check}</p> : null}
+      {clip.risk_note ? <p className="ch-warn">⚠ {clip.risk_note}</p> : null}
+      {clip.edit_idea ? <p className="ch-meta">🎬 Edit idea៖ {clip.edit_idea}</p> : null}
       {clip.violates?.length ? <p className="ch-violates">✕ {clip.violates.join(" · ")}</p> : null}
       {hidden ? <p className="ch-warn">👎 នឹងមិនបង្ហាញក្នុងការស្វែងរកក្រោយទេ (ចុច 👎 ម្ដងទៀតដើម្បី undo)</p> : null}
       <div className="ch-actions">
@@ -437,7 +485,7 @@ function PlanPanel({ data, onEditBrief }) {
       {plan.must_not.length ? (
         <ul className="ch-rules no">{plan.must_not.map((rule) => <li key={rule}>{rule}</li>)}</ul>
       ) : null}
-      <p className="ch-meta">ពាក្យដែលបានស្វែងរក៖ {queries.join(" | ")}</p>
+      <p className="ch-meta">🔍 Exact Search Queries៖ {queries.join(" | ")}</p>
       <p className="ch-meta">
         {windowLabel(effective.time_window)} · Top {effective.top_n} · {lengthLabel(effective.max_seconds)} · match ≥{effective.min_score}
         {effective.from_query.length ? " (ខ្លះយកពីពាក្យក្នុងសំណើរបស់អ្នក)" : ""}
@@ -454,9 +502,10 @@ function PlanPanel({ data, onEditBrief }) {
 
 export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
   const [store, setStore] = useState(loadStore);
+  const [lastSearch] = useState(loadLastSearch);
   const [tab, setTab] = useState("hunt");
-  const [query, setQuery] = useState("");
-  const [data, setData] = useState(null);
+  const [query, setQuery] = useState(() => lastSearch?.query ?? "");
+  const [data, setData] = useState(() => lastSearch?.data ?? null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [startedAt, setStartedAt] = useState(0);
@@ -587,7 +636,11 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
       const body = await response.json().catch(() => null);
       if (!response.ok || !body) throw new Error(errorText(response.status, body));
       if (abortRef.current !== controller) return;
-      setData({ ...body, query: wanted, categoryId, overrides });
+      const result = { ...body, query: wanted, categoryId, overrides };
+      setData(result);
+      if (!saveLastSearch(result)) {
+        notify("Results បង្ហាញបាន តែរក្សាទុកក្នុង browser មិនបាន");
+      }
       setStore((s) => ({
         ...s,
         history: [{ text: wanted, cat: categoryId }, ...s.history.filter((h) => h.text !== wanted)].slice(0, 10),
@@ -954,7 +1007,7 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
             setData(null);
             setQuery("");
             setConfirmReset(false);
-            notify("Reset រួច");
+            notify(clearLastSearch() ? "Reset រួច" : "Reset រួច តែរក្សាទុកការលុប results មិនបាន");
           }}>
             {confirmReset ? "ចុចម្ដងទៀតដើម្បីបញ្ជាក់ Reset" : "♻ Reset ទាំងអស់"}
           </button>
@@ -1041,6 +1094,8 @@ textarea.ch-input{resize:vertical}
 .ch-info{flex:1;display:flex;flex-direction:column;gap:2px}
 .ch-info h3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-size:14.5px;line-height:1.55}
 .ch-tags{display:flex;align-items:center;gap:8px}
+.ch-status{padding:0 6px;border:1px solid rgba(255,192,77,.45);border-radius:6px;color:var(--warn);font-size:9px;line-height:1.6}
+.ch-hook{color:#ff9daf;font-size:13px;font-weight:600;line-height:1.4}
 .ch-rank{color:var(--neon);font:700 18px "Chakra Petch",ui-monospace,monospace;text-shadow:0 0 10px rgba(255,23,68,.8)}
 .ch-platform{padding:0 7px;border:1px solid var(--line);border-radius:6px;color:var(--muted);font-size:11px}
 .ch-score{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12.5px;white-space:nowrap}
@@ -1092,7 +1147,7 @@ chk viral_tools/web/package.json 16 8dd2daa4ab661ad6642d2eb609501af16b3bfba988f9
 chk viral_tools/web/vite.config.js 17 28b98866443decc8e81e4e9f8984fde59efe847a68bc929d6a42147eba5ccc04
 chk viral_tools/web/src/main.jsx 5 4730c809548ebc5a2093c29a1f4545d39abae3b1d5e0e4efbea1b27680bb2b33
 chk viral_tools/run.sh 38 e3944c7297c28caac35eae941534ed5259e1dcb9db9e2cb4b5a5f72eca1b15ac
-chk viral_tools/web/src/tools.jsx 973 811ddf726099b14f90899196549e5200913d3746371dfbd64a456cb942a42c84
+chk viral_tools/web/src/tools.jsx 1028 ec893c897fa88f81d0ffc40a711bd8784a8af8831b5c4ffd334705ac41fb62d7
 wc -l viral_tools/web/src/*.jsx viral_tools/run.sh
 grep -n "export default function ClipHunterTools" viral_tools/web/src/tools.jsx
 bash -n viral_tools/run.sh && echo '✅ run.sh syntax OK'
