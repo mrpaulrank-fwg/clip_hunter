@@ -114,6 +114,38 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 
 const STORE_KEY = "viralRadar.clipHunter.v1";
 const LAST_SEARCH_KEY = `${STORE_KEY}.lastSearch`;
+const SUGGESTIONS_CACHE_KEY = `${STORE_KEY}.suggestions`;
+
+const FEEDBACK_REASONS = {
+  liked: [
+    ["plot_twist", "Clear plot twist"],
+    ["high_absurdity", "High absurdity"],
+    ["instant_karma", "Instant karma"],
+    ["chain_reaction", "Chain reaction"],
+    ["good_pacing", "Good 5–15s pacing"],
+  ],
+  disliked: [
+    ["generic_random", "Generic/random"],
+    ["predictable", "Too predictable"],
+    ["no_twist", "No real twist"],
+    ["compilation_long", "Compilation/too long"],
+    ["unsafe_injury", "Risky/injury"],
+    ["watermark_repost", "Watermark/repost"],
+  ],
+};
+
+const RANKING_PRESET = {
+  query: "funny fail plot twist caught camera",
+  category: "funny_fails",
+  overrides: {
+    timeWindow: "7d",
+    topN: 5,
+    minSeconds: 5,
+    maxSeconds: 15,
+    singleClipOnly: true,
+    region: "US",
+  },
+};
 
 /* ---------- presets (edit these to change the defaults) ---------- */
 
@@ -182,7 +214,7 @@ const CATEGORIES = [
 ];
 
 const COMMANDS = [
-  { text: "/top 5 viral funny fails today", cat: "funny_fails", about: "Fail គួរឲ្យអស់សំណើច ក្នុង 24 ម៉ោង" },
+  { text: "/top 5 funny fail plot twist this week", cat: "funny_fails", about: "Funny fail មាន plot twist ក្នុង 7 ថ្ងៃ" },
   { text: "/top 5 funny pets today", cat: "animals", about: "សត្វកំប្លែង ក្នុង 24 ម៉ោង" },
   { text: "/top 5 unexpected moments this week", cat: "unexpected", about: "ចុងបញ្ចប់ភ្ញាក់ផ្អើល" },
   { text: "/top 10 sports fails this week", cat: "sports", about: "Fail ក្នុងវិស័យកីឡា" },
@@ -219,6 +251,7 @@ const DROP_LABELS = {
   excluded_word: "មានពាក្យហាម",
   compilation: "មើលទៅជា compilation",
   duplicate: "ស្ទួន (re-upload)",
+  too_short: "ខ្លីពេក",
 };
 
 const WARNING_LABELS = {
@@ -230,6 +263,7 @@ const WARNING_LABELS = {
   youtube_partial: "YouTube search ខ្លះបរាជ័យ",
   youtube_failed: "YouTube បរាជ័យ",
   tiktok_failed: "TikTok បរាជ័យ",
+  comments_unavailable: "YouTube comments មិនអាចទាញបានសម្រាប់ clip ខ្លះ—AI ប្រើ metadata ជំនួស",
 };
 
 const OFFLINE_TEXT = "ភ្ជាប់ backend មិនបាន។ ពិនិត្យថា run.sh កំពុងដំណើរការ ហើយមើល viral_tools/api.log";
@@ -238,8 +272,8 @@ const DEFAULT_STORE = {
   category: "auto",
   replyLang: "km",
   filters: {
-    timeWindow: "7d", topN: 5, maxSeconds: 60, minScore: 70, minViews: 0,
-    singleClipOnly: true, platforms: ["youtube"], region: "",
+    timeWindow: "7d", topN: 5, minSeconds: 0, maxSeconds: 60, minScore: 70, minViews: 0,
+    singleClipOnly: true, platforms: ["youtube"], region: "", includeComments: true,
   },
   briefs: {},
   excludes: {},
@@ -294,6 +328,50 @@ function saveLastSearch(data) {
 function clearLastSearch() {
   try {
     window.localStorage.removeItem(LAST_SEARCH_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function localDateKey() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function loadSuggestionCache() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(SUGGESTIONS_CACHE_KEY));
+    if (
+      saved?.date !== localDateKey() ||
+      !Array.isArray(saved.suggestions) ||
+      saved.suggestions.some((idea) => (
+        typeof idea?.topic !== "string" ||
+        typeof idea?.query !== "string" ||
+        !idea.query.trim()
+      ))
+    ) return null;
+    return saved.suggestions;
+  } catch {
+    return null;
+  }
+}
+
+function saveSuggestionCache(suggestions) {
+  try {
+    window.localStorage.setItem(SUGGESTIONS_CACHE_KEY, JSON.stringify({
+      date: localDateKey(),
+      suggestions,
+    }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearSuggestionCache() {
+  try {
+    window.localStorage.removeItem(SUGGESTIONS_CACHE_KEY);
     return true;
   } catch {
     return false;
@@ -373,15 +451,17 @@ function buildRequest(text, categoryId, store, overrides, ignoreTimeWords) {
     time_window: f.timeWindow,
     ignore_time_words: ignoreTimeWords,
     max_seconds: f.maxSeconds,
+    min_seconds: f.minSeconds,
     top_n: f.topN,
     min_score: f.minScore,
     min_views: f.minViews,
     single_clip_only: f.singleClipOnly,
     region: f.region,
     reply_language: store.replyLang,
-    liked: learned.liked.map((x) => x.title),
-    disliked: learned.disliked.map((x) => x.title),
+    liked: learned.liked.map((x) => ({ title: x.title, reasons: x.reasons || [] })),
+    disliked: learned.disliked.map((x) => ({ title: x.title, reasons: x.reasons || [] })),
     blocked_ids: store.blocked,
+    include_comments: f.includeComments,
   };
 }
 
@@ -450,6 +530,11 @@ function ClipCard({ clip, rank, liked, hidden, saved, onVote, onSave, onCopy }) 
       {clip.twist_hypothesis || clip.reason ? (
         <p className="ch-reason">🧠 {clip.twist_hypothesis || clip.reason}</p>
       ) : null}
+      <Fold title="💬 YouTube top comments ដែល AI បានឃើញ" count={clip.top_comments?.length}>
+        {clip.top_comments?.map((comment, index) => (
+          <p className="ch-meta" key={`${index}-${comment}`}>“{comment}”</p>
+        ))}
+      </Fold>
       {clip.visual_check ? <p className="ch-meta">👀 ពេលមើល សូមផ្ទៀងផ្ទាត់៖ {clip.visual_check}</p> : null}
       {clip.risk_note ? <p className="ch-warn">⚠ {clip.risk_note}</p> : null}
       {clip.edit_idea ? <p className="ch-meta">🎬 Edit idea៖ {clip.edit_idea}</p> : null}
@@ -487,7 +572,7 @@ function PlanPanel({ data, onEditBrief }) {
       ) : null}
       <p className="ch-meta">🔍 Exact Search Queries៖ {queries.join(" | ")}</p>
       <p className="ch-meta">
-        {windowLabel(effective.time_window)} · Top {effective.top_n} · {lengthLabel(effective.max_seconds)} · match ≥{effective.min_score}
+        {windowLabel(effective.time_window)} · Top {effective.top_n} · {effective.min_seconds ? `${effective.min_seconds}–${effective.max_seconds}s` : lengthLabel(effective.max_seconds)} · match ≥{effective.min_score}
         {effective.from_query.length ? " (ខ្លះយកពីពាក្យក្នុងសំណើរបស់អ្នក)" : ""}
       </p>
       <p className="ch-meta">
@@ -515,9 +600,16 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
   const [status, setStatus] = useState(null);
   const [toast, setToast] = useState("");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [pendingFeedback, setPendingFeedback] = useState(null);
+  const [selectedFeedbackReasons, setSelectedFeedbackReasons] = useState([]);
+  const [suggestions, setSuggestions] = useState(() => loadSuggestionCache() || []);
+  const [suggestionStatus, setSuggestionStatus] = useState(() => loadSuggestionCache() ? "ready" : "idle");
+  const [suggestionError, setSuggestionError] = useState("");
+  const [suggestionCacheWarning, setSuggestionCacheWarning] = useState(false);
   const abortRef = useRef(null);
   const briefRef = useRef(null);
   const toastTimer = useRef(0);
+  const suggestionsInFlight = useRef(false);
 
   const cat = categoryById(store.category);
   const filters = store.filters;
@@ -585,16 +677,50 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
     if (next.length) setFilter("platforms", next);
   };
 
-  const vote = (clip, kind, categoryId) => setStore((s) => {
-    const before = s.feedback[categoryId] || { liked: [], disliked: [] };
-    const wasOn = kind === "disliked" ? s.blocked.includes(clip.id) : before.liked.some((x) => x.id === clip.id);
-    const without = (list) => list.filter((x) => x.id !== clip.id);
-    const next = { liked: without(before.liked), disliked: without(before.disliked) };
-    if (!wasOn) next[kind] = [{ id: clip.id, title: clip.title.slice(0, 160) }, ...next[kind]].slice(0, 10);
-    let blocked = s.blocked.filter((id) => id !== clip.id);
-    if (!wasOn && kind === "disliked") blocked = [clip.id, ...blocked].slice(0, 500);
-    return { ...s, blocked, feedback: { ...s.feedback, [categoryId]: next } };
-  });
+  const beginFeedback = (clip, kind, categoryId) => {
+    const existing = (store.feedback[categoryId]?.[kind] || []).find((item) => item.id === clip.id);
+    setPendingFeedback({ clip, kind, categoryId });
+    setSelectedFeedbackReasons(existing?.reasons || []);
+  };
+
+  const saveFeedback = () => {
+    if (!pendingFeedback || !selectedFeedbackReasons.length) return;
+    const { clip, kind, categoryId } = pendingFeedback;
+    setStore((s) => {
+      const before = s.feedback[categoryId] || { liked: [], disliked: [] };
+      const without = (list) => list.filter((item) => item.id !== clip.id);
+      const next = { liked: without(before.liked), disliked: without(before.disliked) };
+      next[kind] = [{
+        id: clip.id,
+        title: clip.title.slice(0, 160),
+        reasons: selectedFeedbackReasons,
+      }, ...next[kind]].slice(0, 30);
+      let blocked = s.blocked.filter((id) => id !== clip.id);
+      if (kind === "disliked") blocked = [clip.id, ...blocked].slice(0, 500);
+      return { ...s, blocked, feedback: { ...s.feedback, [categoryId]: next } };
+    });
+    setPendingFeedback(null);
+    setSelectedFeedbackReasons([]);
+  };
+
+  const removeFeedback = () => {
+    if (!pendingFeedback) return;
+    const { clip, categoryId } = pendingFeedback;
+    setStore((s) => {
+      const before = s.feedback[categoryId] || { liked: [], disliked: [] };
+      const without = (list) => list.filter((item) => item.id !== clip.id);
+      return {
+        ...s,
+        blocked: s.blocked.filter((id) => id !== clip.id),
+        feedback: {
+          ...s.feedback,
+          [categoryId]: { liked: without(before.liked), disliked: without(before.disliked) },
+        },
+      };
+    });
+    setPendingFeedback(null);
+    setSelectedFeedbackReasons([]);
+  };
 
   const toggleSave = (clip) => setStore((s) => ({
     ...s,
@@ -608,6 +734,61 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
     abortRef.current = null;
     setLoading(false);
   };
+
+  const applyRankingPreset = () => {
+    setStore((s) => ({
+      ...s,
+      category: RANKING_PRESET.category,
+      filters: { ...s.filters, ...RANKING_PRESET.overrides },
+    }));
+    setQuery(RANKING_PRESET.query);
+    notify("បានជ្រើស Plot-Twist Ranking preset · 5–15s · US");
+  };
+
+  async function requestSuggestions({ refresh = false } = {}) {
+    const cached = refresh ? null : loadSuggestionCache();
+    if (cached) {
+      setSuggestions(cached);
+      setSuggestionStatus("ready");
+      return;
+    }
+    if (suggestionsInFlight.current) return;
+    suggestionsInFlight.current = true;
+    setSuggestionStatus("loading");
+    setSuggestionError("");
+    setSuggestionCacheWarning(false);
+    const learnedExamples = Object.values(store.feedback).flatMap((feedback) => feedback.liked || []);
+    const avoidedExamples = Object.values(store.feedback).flatMap((feedback) => feedback.disliked || []);
+    try {
+      const response = await fetch(`${apiBase}/suggestions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          history: store.history.slice(0, 10).map((item) => item.text),
+          saved: store.saved.slice(0, 10).map((item) => item.title),
+          liked: learnedExamples.slice(0, 20).map(({ title, reasons = [] }) => ({ title, reasons })),
+          disliked: avoidedExamples.slice(0, 20).map(({ title, reasons = [] }) => ({ title, reasons })),
+          reply_language: store.replyLang,
+        }),
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok || !Array.isArray(body?.suggestions)) {
+        throw new Error(errorText(response.status, body));
+      }
+      setSuggestions(body.suggestions);
+      setSuggestionStatus("ready");
+      setSuggestionCacheWarning(!saveSuggestionCache(body.suggestions));
+    } catch (err) {
+      setSuggestionError(err instanceof TypeError ? OFFLINE_TEXT : err.message);
+      setSuggestionStatus("error");
+    } finally {
+      suggestionsInFlight.current = false;
+    }
+  }
+
+  useEffect(() => {
+    if (tab === "commands" && suggestionStatus === "idle") requestSuggestions();
+  }, [tab]);
 
   async function runSearch({ text = query, categoryId = store.category, overrides = {}, ignoreTimeWords = false } = {}) {
     const wanted = text.trim();
@@ -692,7 +873,7 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
       liked={Boolean(store.feedback[data.categoryId]?.liked.some((x) => x.id === clip.id))}
       hidden={store.blocked.includes(clip.id)}
       saved={store.saved.some((x) => x.id === clip.id)}
-      onVote={(c, kind) => vote(c, kind, data.categoryId)}
+      onVote={(c, kind) => beginFeedback(c, kind, data.categoryId)}
       onSave={toggleSave}
       onCopy={copy}
     />
@@ -802,6 +983,25 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
 
         <section className="ch-panel">
           <div className="ch-row">
+            <h2 className="ch-h2">🎬 Plot-Twist Ranking preset</h2>
+            <span className="ch-status">5–15s · US · Top 5</span>
+          </div>
+          <p className="ch-meta">ជ្រើស preset ដោយមិនស្វែងរកសិន។ Run នឹងប្រើ YouTube quota តាមធម្មតា។</p>
+          <div className="ch-actions">
+            <button type="button" className="ch-btn" onClick={applyRankingPreset}>ដាក់ preset ចូល form</button>
+            <button type="button" className="ch-btn primary" onClick={() => {
+              applyRankingPreset();
+              runSearch({
+                text: RANKING_PRESET.query,
+                categoryId: RANKING_PRESET.category,
+                overrides: RANKING_PRESET.overrides,
+              });
+            }}>▶ Run preset</button>
+          </div>
+        </section>
+
+        <section className="ch-panel">
+          <div className="ch-row">
             <label htmlFor="ch-brief" className="ch-h2">🧠 AI Brief · {cat.label}</label>
             <button type="button" className="ch-link" onClick={resetCategoryText}>↺ default</button>
           </div>
@@ -823,7 +1023,7 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
           <summary>
             ⚙ Filters
             <span className="ch-meta">
-              {windowLabel(filters.timeWindow)} · Top {filters.topN} · {lengthLabel(filters.maxSeconds)} · match ≥{filters.minScore}
+              {windowLabel(filters.timeWindow)} · Top {filters.topN} · {filters.minSeconds ? `${filters.minSeconds}–${filters.maxSeconds}s` : lengthLabel(filters.maxSeconds)} · match ≥{filters.minScore}
             </span>
           </summary>
           <div className="ch-fold-body">
@@ -846,6 +1046,11 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
               <input type="checkbox" checked={filters.singleClipOnly}
                 onChange={(e) => setFilter("singleClipOnly", e.target.checked)} />
               យកតែឈុតតែមួយ (កាត់ compilation និងវីដេអូ “Top N”)
+            </label>
+            <label className="ch-check">
+              <input type="checkbox" checked={filters.includeComments}
+                onChange={(e) => setFilter("includeComments", e.target.checked)} />
+              ប្រើ top comments របស់ YouTube ជាជំនួយ AI (អាចបន្ថែមដល់ 5 API calls/search)
             </label>
             <div className="ch-field">
               <span className="ch-label">Platforms</span>
@@ -905,6 +1110,55 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
     return (
       <>
         <h2 className="ch-h2">⚡ Command Directory</h2>
+        <section className="ch-panel">
+          <div className="ch-row">
+            <h3 className="ch-h2">🧠 Smart Topic Ideas · USA</h3>
+            {suggestionStatus === "loading" ? <span className="ch-meta">កំពុងគិត…</span> : null}
+          </div>
+          <p className="ch-meta">
+            គំនិត AI ផ្អែកលើ history, saved និង 👍/👎 របស់អ្នក—មិនមែន live trend data ទេ។
+            Auto-cache ម្តងក្នុងមួយថ្ងៃ/browser; retry ប្រើ LLM call បន្ថែម។ 0 YouTube Search calls (server cap 5/day)។
+          </p>
+          {suggestionStatus === "loading" ? (
+            <div className="ch-loading" role="status"><span className="ch-spin" /><b>បង្កើត topic ideas…</b></div>
+          ) : null}
+          {suggestionStatus === "error" ? (
+            <div className="ch-error" role="alert">
+              <p>{suggestionError}</p>
+              <button type="button" className="ch-btn" onClick={() => requestSuggestions({ refresh: true })}>↻ សាក LLM ម្ដងទៀត</button>
+            </div>
+          ) : null}
+          {suggestionCacheWarning ? (
+            <p className="ch-warn">រក្សាទុក daily cache ក្នុង browser មិនបាន—refresh អាចប្រើ LLM call ម្ដងទៀត។</p>
+          ) : null}
+          {suggestionStatus === "ready" && suggestions.length ? (
+            <button type="button" className="ch-link" onClick={() => requestSuggestions({ refresh: true })}>
+              ↻ បង្កើតគំនិតថ្មី (ប្រើ LLM call បន្ថែម)
+            </button>
+          ) : null}
+          {suggestions.map((idea) => (
+            <article className="ch-suggestion" key={idea.query}>
+              <h3>{idea.topic}</h3>
+              <code>{idea.query}</code>
+              <p className="ch-meta">{idea.angle}</p>
+              <p>{idea.why}</p>
+              <div className="ch-actions">
+                <button type="button" className="ch-btn" onClick={() => editCommand(idea.query, "funny_fails")}>ប្រើ topic</button>
+                <button type="button" className="ch-btn primary" onClick={() => {
+                  applyRankingPreset();
+                  runSearch({
+                    text: idea.query,
+                    categoryId: "funny_fails",
+                    overrides: RANKING_PRESET.overrides,
+                  });
+                }}>▶ Run Now</button>
+              </div>
+            </article>
+          ))}
+          {suggestionStatus === "ready" && !suggestions.length ? (
+            <p className="ch-warn">AI មិនបានផ្ដល់ topic ត្រឹមត្រូវ។ សាកម្ដងទៀត ឬប្រើ command ខាងក្រោម។</p>
+          ) : null}
+        </section>
         <input className="ch-input" type="search" aria-label="ស្វែងរក command" placeholder="ស្វែងរក command…"
           value={commandFilter} onChange={(e) => setCommandFilter(e.target.value)} />
         {list.map((c) => (
@@ -966,7 +1220,7 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
           ))}
           {status?.online ? (
             <p className="ch-meta">
-              YouTube search ថ្ងៃនេះ៖ {status.youtube_searches_today}/{status.youtube_search_daily_limit} (រាប់ចាប់ពីពេល server start។ ការស្រាវជ្រាវមួយប្រើដល់ 3)
+              YouTube search calls (server)៖ {status.youtube_searches_today}/{status.youtube_search_daily_limit} · Comments API calls (server)៖ {status.youtube_comment_calls_today || 0}
             </p>
           ) : <p className="ch-warn">{OFFLINE_TEXT}</p>}
           <button type="button" className="ch-btn" onClick={refreshStatus}>↻ ពិនិត្យម្ដងទៀត</button>
@@ -1000,14 +1254,21 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
             <li>AI ដាក់ពិន្ទុ match។ មានតែ clip ដែលដល់ពិន្ទុកំណត់ ទើបចូល Top</li>
             <li>Links ទាំងអស់មកពី API របស់ platform មិនមែន AI បង្កើតទេ</li>
           </ul>
-          <p className="ch-warn">⚠ AI វិនិច្ឆ័យតាម title, description និង tags ប៉ុណ្ណោះ។ វាមិនបានមើលវីដេអូទេ ដូច្នេះសូមមើល clip មុនយកទៅប្រើ។</p>
+          <p className="ch-warn">⚠ AI វិនិច្ឆ័យតាម metadata និង top-level YouTube comments (បើបើក) ប៉ុណ្ណោះ។ Comments ជាសញ្ញាប៉ាន់ស្មាន មិនមែនភស្តុតាងទេ។ AI មិនបានមើលវីដេអូ—សូមពិនិត្យផ្ទាល់។</p>
           <button type="button" className="ch-btn" onClick={() => {
             if (!confirmReset) { setConfirmReset(true); return; }
             setStore(DEFAULT_STORE);
             setData(null);
             setQuery("");
             setConfirmReset(false);
-            notify(clearLastSearch() ? "Reset រួច" : "Reset រួច តែរក្សាទុកការលុប results មិនបាន");
+            setSuggestions([]);
+            setSuggestionStatus("idle");
+            setSuggestionError("");
+            const clearedSearch = clearLastSearch();
+            const clearedSuggestions = clearSuggestionCache();
+            notify(clearedSearch && clearedSuggestions
+              ? "Reset រួច"
+              : "Reset រួច តែ browser មួយចំនួនមិនបានលុប cache");
           }}>
             {confirmReset ? "ចុចម្ដងទៀតដើម្បីបញ្ជាក់ Reset" : "♻ Reset ទាំងអស់"}
           </button>
@@ -1042,6 +1303,46 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
           </button>
         ))}
       </nav>
+      {pendingFeedback ? (
+        <div className="ch-modal-backdrop" onClick={() => setPendingFeedback(null)}>
+          <section
+            className="ch-panel ch-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="feedback-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="feedback-title" className="ch-h2">
+              {pendingFeedback.kind === "liked" ? "👍 ហេតុអ្វី clip នេះត្រូវគោលដៅ?" : "👎 ហេតុអ្វី clip នេះមិនត្រូវគោលដៅ?"}
+            </h2>
+            <p className="ch-meta">{pendingFeedback.clip.title}</p>
+            <div className="ch-chips">
+              {FEEDBACK_REASONS[pendingFeedback.kind].map(([id, label]) => (
+                <button
+                  type="button"
+                  key={id}
+                  className="ch-chip"
+                  aria-pressed={selectedFeedbackReasons.includes(id)}
+                  onClick={() => setSelectedFeedbackReasons((current) => (
+                    current.includes(id) ? current.filter((reason) => reason !== id) : [...current, id].slice(0, 4)
+                  ))}
+                >{label}</button>
+              ))}
+            </div>
+            <p className="ch-meta">ជ្រើស 1–4 reasons ដើម្បីឱ្យ AI ដឹងពីចំណូលចិត្ត។ រក្សាទុកក្នុង browser នេះ និងភ្ជាប់ទៅ search បន្ទាប់។</p>
+            <div className="ch-actions">
+              <button type="button" className="ch-btn" onClick={() => setPendingFeedback(null)}>បោះបង់</button>
+              {(store.feedback[pendingFeedback.categoryId]?.[pendingFeedback.kind] || [])
+                .some((item) => item.id === pendingFeedback.clip.id) ? (
+                  <button type="button" className="ch-btn" onClick={removeFeedback}>លុប feedback</button>
+                ) : null}
+              <button type="button" className="ch-btn primary" disabled={!selectedFeedbackReasons.length} onClick={saveFeedback}>
+                រក្សាទុក
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
       {toast ? <div className="ch-toast" role="status">{toast}</div> : null}
     </div>
   );
@@ -1134,6 +1435,10 @@ textarea.ch-input{resize:vertical}
 .ch-nav button[aria-current="page"]{background:rgba(255,23,68,.18);color:#fff;box-shadow:inset 0 2px 0 var(--neon)}
 .ch-toast{position:fixed;left:50%;bottom:calc(82px + env(safe-area-inset-bottom));z-index:20;transform:translateX(-50%);padding:6px 16px;border:1px solid var(--neon);border-radius:999px;background:#1c050b;color:#fff;font-size:13px;white-space:nowrap}
 .ch-root :focus-visible{outline:2px solid var(--neon);outline-offset:2px}
+.ch-suggestion{display:flex;flex-direction:column;gap:7px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#090305}
+.ch-suggestion h3{font-size:15px}
+.ch-modal-backdrop{position:fixed;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.82)}
+.ch-modal{width:min(100%,520px);max-height:85vh;overflow:auto}
 @media (prefers-reduced-motion:reduce){.ch-spin{animation-duration:3s}}
 `;
 EOF
@@ -1147,7 +1452,7 @@ chk viral_tools/web/package.json 16 8dd2daa4ab661ad6642d2eb609501af16b3bfba988f9
 chk viral_tools/web/vite.config.js 17 28b98866443decc8e81e4e9f8984fde59efe847a68bc929d6a42147eba5ccc04
 chk viral_tools/web/src/main.jsx 5 4730c809548ebc5a2093c29a1f4545d39abae3b1d5e0e4efbea1b27680bb2b33
 chk viral_tools/run.sh 38 e3944c7297c28caac35eae941534ed5259e1dcb9db9e2cb4b5a5f72eca1b15ac
-chk viral_tools/web/src/tools.jsx 1028 ec893c897fa88f81d0ffc40a711bd8784a8af8831b5c4ffd334705ac41fb62d7
+chk viral_tools/web/src/tools.jsx 1333 0ff0dd8a5c117f0afda40c8fa96f4cb612a746acb32f7fbe21a2903c26fe4154
 wc -l viral_tools/web/src/*.jsx viral_tools/run.sh
 grep -n "export default function ClipHunterTools" viral_tools/web/src/tools.jsx
 bash -n viral_tools/run.sh && echo '✅ run.sh syntax OK'
