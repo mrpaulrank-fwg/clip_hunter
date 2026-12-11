@@ -20,6 +20,7 @@ FIELDS = [
     ("LLM_MODEL", "AI model id (copy one that your provider lists today)", False),
     ("LLM_BASE_URL", "AI base URL", False),
     ("APIFY_TOKEN", "Apify token for TikTok (optional, paid; Enter to skip)", True),
+    ("TIKTOK_COOKIES", "TikTok cookies for Playwright For You fallback", True),
 ]
 
 
