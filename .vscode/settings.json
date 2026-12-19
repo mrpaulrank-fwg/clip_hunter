@@ -1,0 +1,11 @@
+{
+    "python.terminal.useEnvFile": true,
+    "remote.autoForwardPorts": "hybrid",
+    "remote.portsAttributes": {
+        "5173": {
+            "label": "Clip Hunter",
+            "onAutoForward": "openBrowser",
+            "visibility": "private"
+        }
+    }
+}

@@ -153,6 +153,9 @@ const WARNING_LABELS = {
   youtube_partial: "YouTube search ខ្លះបរាជ័យ",
   youtube_failed: "YouTube បរាជ័យ",
   tiktok_failed: "TikTok បរាជ័យ",
+  tiktok_apify_failed: "TikTok Apify បរាជ័យ",
+  tiktok_playwright_failed: "TikTok Playwright បរាជ័យ",
+  legacy_tiktok_source: "TikTok ជម្រើសចាស់ត្រូវបានប្តូរទៅ Playwright ដោយមិនហៅ Apify",
   comments_unavailable: "YouTube comments មិនអាចទាញបានសម្រាប់ clip ខ្លះ—AI ប្រើ metadata ជំនួស",
 };
 
@@ -173,12 +176,28 @@ const DEFAULT_STORE = {
   history: [],
 };
 
+const PLATFORM_IDS = ["youtube", "tiktok_apify", "tiktok_playwright"];
+
 /* ---------- helpers ---------- */
 
 function loadStore() {
   try {
     const raw = JSON.parse(window.localStorage.getItem(STORE_KEY)) || {};
-    return { ...DEFAULT_STORE, ...raw, filters: { ...DEFAULT_STORE.filters, ...raw.filters } };
+    const storedPlatforms = raw.filters?.platforms;
+    const platforms = Array.isArray(storedPlatforms)
+      ? storedPlatforms
+        .map((platform) => platform === "tiktok" ? "tiktok_playwright" : platform)
+        .filter((platform) => PLATFORM_IDS.includes(platform))
+      : DEFAULT_STORE.filters.platforms;
+    return {
+      ...DEFAULT_STORE,
+      ...raw,
+      filters: {
+        ...DEFAULT_STORE.filters,
+        ...raw.filters,
+        platforms: platforms.length ? platforms : DEFAULT_STORE.filters.platforms,
+      },
+    };
   } catch {
     return DEFAULT_STORE;
   }
@@ -449,7 +468,9 @@ function ClipCard({ clip, rank, liked, hidden, saved, onVote, onSave, onCopy }) 
 
 function PlanPanel({ data, onEditBrief }) {
   const { plan, effective, stats } = data;
-  const queries = [...new Set(effective.platforms.flatMap((p) => (p === "tiktok" ? plan.tiktok_queries : plan.youtube_queries)))];
+  const queries = [...new Set(effective.platforms.flatMap((platform) => (
+    platform === "youtube" ? plan.youtube_queries : plan.tiktok_queries
+  )))];
   return (
     <section className="ch-panel">
       <h2 className="ch-h2">{plan.source === "ai" ? "🧠 AI យល់ថាអ្នកចង់បាន" : "🔤 ស្វែងរកតាមពាក្យគន្លឹះ (មិនបានប្រើ AI)"}</h2>
@@ -944,12 +965,17 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
             </label>
             <div className="ch-field">
               <span className="ch-label">Platforms</span>
+              <p className="ch-meta">ជ្រើស TikTok source ដាច់ដោយឡែក។ Apify គិតលុយ; Playwright មិនហៅ Apify ទេ។</p>
               <div className="ch-chips">
                 <button type="button" className="ch-chip" aria-pressed={filters.platforms.includes("youtube")}
                   onClick={() => togglePlatform("youtube")}>YouTube</button>
-                <button type="button" className="ch-chip" aria-pressed={filters.platforms.includes("tiktok")}
-                  onClick={() => togglePlatform("tiktok")}>
-                  TikTok (Apify គិតលុយ){status?.online && !status.tiktok ? " · គ្មាន token" : ""}
+                <button type="button" className="ch-chip" aria-pressed={filters.platforms.includes("tiktok_apify")}
+                  onClick={() => togglePlatform("tiktok_apify")}>
+                  TikTok (Apify · គិតលុយ){status?.online && !status.tiktok_apify ? " · គ្មាន token" : ""}
+                </button>
+                <button type="button" className="ch-chip" aria-pressed={filters.platforms.includes("tiktok_playwright")}
+                  onClick={() => togglePlatform("tiktok_playwright")}>
+                  TikTok (Playwright · មិនប្រើ Apify){status?.online && !status.tiktok_playwright ? " · គ្មាន cookies" : ""}
                 </button>
               </div>
             </div>
@@ -1095,7 +1121,8 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
       ["Backend API", status?.online, ""],
       ["YouTube Data API", status?.youtube, ""],
       ["AI (LLM)", status?.llm, status?.llm_model || ""],
-      ["TikTok (Apify, optional)", status?.tiktok, ""],
+      ["TikTok (Apify · paid)", status?.tiktok_apify, ""],
+      ["TikTok (Playwright · cookies)", status?.tiktok_playwright, ""],
     ];
     const taught = Object.entries(store.feedback).filter(([, f]) => f.liked.length + f.disliked.length);
     return (

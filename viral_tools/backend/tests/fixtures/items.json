@@ -1,0 +1,83 @@
+[
+  {
+    "id": "7700000000000000001",
+    "text": "Confident setup turns into instant karma",
+    "textLanguage": "en",
+    "createTimeISO": "2026-12-10T12:00:00Z",
+    "webVideoUrl": "https://www.tiktok.com/@fixture/video/7700000000000000001",
+    "videoMeta": {"duration": 12, "coverUrl": "https://example.test/1.jpg"},
+    "authorMeta": {"name": "fixture", "nickName": "Fixture"},
+    "playCount": 100000,
+    "diggCount": 5000,
+    "commentCount": 30,
+    "hashtags": []
+  },
+  {
+    "id": "7700000000000000002",
+    "text": "Generic pet clip without a twist",
+    "textLanguage": "en",
+    "createTimeISO": "2026-12-10T12:00:00Z",
+    "webVideoUrl": "https://www.tiktok.com/@fixture/video/7700000000000000002",
+    "videoMeta": {"duration": 10, "coverUrl": "https://example.test/2.jpg"},
+    "authorMeta": {"name": "fixture", "nickName": "Fixture"},
+    "playCount": 50000,
+    "diggCount": 2000,
+    "commentCount": 10,
+    "hashtags": []
+  },
+  {
+    "id": "7700000000000000003",
+    "text": "Too short",
+    "textLanguage": "en",
+    "createTimeISO": "2026-12-10T12:00:00Z",
+    "webVideoUrl": "https://www.tiktok.com/@fixture/video/7700000000000000003",
+    "videoMeta": {"duration": 3},
+    "authorMeta": {"name": "fixture"},
+    "playCount": 100000,
+    "diggCount": 5000
+  },
+  {
+    "id": "7700000000000000004",
+    "text": "Low engagement clip",
+    "textLanguage": "en",
+    "createTimeISO": "2026-12-10T12:00:00Z",
+    "webVideoUrl": "https://www.tiktok.com/@fixture/video/7700000000000000004",
+    "videoMeta": {"duration": 12},
+    "authorMeta": {"name": "fixture"},
+    "playCount": 100000,
+    "diggCount": 10
+  },
+  {
+    "id": "7700000000000000005",
+    "text": "ខ្លឹមសារភាសាខ្មែរ",
+    "textLanguage": "km",
+    "createTimeISO": "2026-12-10T12:00:00Z",
+    "webVideoUrl": "https://www.tiktok.com/@fixture/video/7700000000000000005",
+    "videoMeta": {"duration": 12},
+    "authorMeta": {"name": "fixture"},
+    "playCount": 100000,
+    "diggCount": 5000
+  },
+  {
+    "id": "7700000000000000006",
+    "text": "Confident setup turns into instant karma",
+    "textLanguage": "en",
+    "createTimeISO": "2026-12-10T12:00:00Z",
+    "webVideoUrl": "https://www.tiktok.com/@other/video/7700000000000000006",
+    "videoMeta": {"duration": 12},
+    "authorMeta": {"name": "other"},
+    "playCount": 80000,
+    "diggCount": 4000
+  },
+  {
+    "id": "7700000000000000007",
+    "text": "Malformed URL must be rejected",
+    "textLanguage": "en",
+    "createTimeISO": "2026-12-10T12:00:00Z",
+    "webVideoUrl": "https://example.test/video/7700000000000000007",
+    "videoMeta": {"duration": 12},
+    "authorMeta": {"name": "fixture"},
+    "playCount": 100000,
+    "diggCount": 5000
+  }
+]

@@ -5,7 +5,7 @@ const apiPort = process.env.CLIP_API_PORT || "8010";
 export default defineConfig({
   esbuild: { jsx: "automatic" },
   server: {
-    host: "127.0.0.1",
+    host: "0.0.0.0",
     port: 5173,
     strictPort: true,
     // Codespaces forwarded URLs end with .app.github.dev

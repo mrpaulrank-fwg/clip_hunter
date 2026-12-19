@@ -60,7 +60,9 @@ class SearchRequest(BaseModel):
     category: str = Field("auto", max_length=40)
     category_guidance: str = Field("", max_length=600)
     seed_query: str = Field("", max_length=80)
-    platforms: List[Literal["youtube", "tiktok"]] = Field(
+    platforms: List[Literal[
+        "youtube", "tiktok", "tiktok_apify", "tiktok_playwright"
+    ]] = Field(
         default_factory=lambda: ["youtube"], min_length=1
     )
     time_window: Literal["24h", "7d", "30d", "any"] = "7d"
