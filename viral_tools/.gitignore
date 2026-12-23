@@ -1,4 +1,5 @@
 backend/.env
+backend/.tiktok_taste_cache.json
 .venv/
 web/node_modules/
 web/dist/

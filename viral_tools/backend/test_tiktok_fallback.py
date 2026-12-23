@@ -185,6 +185,21 @@ class TikTokFallbackTests(unittest.IsolatedAsyncioTestCase):
         fixture_path = Path(__file__).parent / "tests" / "fixtures" / "items.json"
         items = json.loads(fixture_path.read_text(encoding="utf-8"))[:2]
         clips = [clip_engine.tiktok_clip(item, index) for index, item in enumerate(items)]
+        feed_items = [{
+            "id": clip["id"].partition(":")[2],
+            "webVideoUrl": clip["url"],
+            "text": clip["title"],
+            "authorMeta": {"name": clip["channel"], "nickName": clip["channel"]},
+            "videoMeta": {
+                "duration": clip["duration_seconds"],
+                "coverUrl": clip["thumbnail"],
+            },
+            "playCount": clip["views"],
+            "diggCount": clip["likes"],
+            "commentCount": clip["comments"],
+            "createTimeISO": clip["published_at"],
+            "hashtags": clip["tags"],
+        } for clip in clips]
         request = {
             "query": "funny fail plot twist",
             "instruction": "",
@@ -206,6 +221,7 @@ class TikTokFallbackTests(unittest.IsolatedAsyncioTestCase):
             "region": "",
             "reply_language": "en",
             "include_comments": False,
+            "learn_from_favorites": False,
             "liked": [],
             "disliked": [],
             "blocked_ids": [],
@@ -232,7 +248,14 @@ class TikTokFallbackTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(clip_engine, "make_plan", new=AsyncMock(return_value=plan)),
             patch.object(
-                clip_engine, "gather_clips", new=AsyncMock(return_value=clips)
+                clip_engine,
+                "cached_for_you_items",
+                new=AsyncMock(return_value=feed_items),
+            ),
+            patch.object(
+                clip_engine,
+                "search_tiktok_search",
+                new=AsyncMock(return_value=([], {})),
             ),
             patch.object(clip_engine, "llm_ready", return_value=True),
             patch.object(

@@ -56,6 +56,7 @@ class FeedbackExample(BaseModel):
 
 class SearchRequest(BaseModel):
     query: str = Field(min_length=2, max_length=300)
+    learn_from_favorites: bool = True
     instruction: str = Field("", max_length=2000)
     category: str = Field("auto", max_length=40)
     category_guidance: str = Field("", max_length=600)
@@ -63,7 +64,7 @@ class SearchRequest(BaseModel):
     platforms: List[Literal[
         "youtube", "tiktok", "tiktok_apify", "tiktok_playwright"
     ]] = Field(
-        default_factory=lambda: ["youtube"], min_length=1
+        default_factory=lambda: ["tiktok_playwright"], min_length=1
     )
     time_window: Literal["24h", "7d", "30d", "any"] = "7d"
     ignore_time_words: bool = False

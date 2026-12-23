@@ -145,6 +145,7 @@ def _iter_videos(value):
                 "comments": stats.get("commentCount") or 0,
                 "createTime": value.get("createTime"),
                 "textLanguage": value.get("textLanguage") or "",
+                "isAd": bool(value.get("isAd")),
             }
         for child in value.values():
             yield from _iter_videos(child)
@@ -251,9 +252,15 @@ def search_videos(queries: list[str], limit: int = 30, timeout_ms: int = 30000) 
     return results
 
 
-def fetch_for_you(limit: int = 10, timeout_ms: int = 30000) -> list[dict]:
+def fetch_for_you(
+    limit: int = 40, timeout_ms: int = 30000, max_scrolls: int = 8
+) -> list[dict]:
+    if limit < 1:
+        raise ValueError("For You limit must be positive")
+    if not 0 <= max_scrolls <= 8:
+        raise ValueError("For You scroll depth must be between 0 and 8")
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import Error as PlaywrightError, sync_playwright
     except ImportError as exc:
         raise RuntimeError("Playwright is not installed") from exc
 
@@ -264,36 +271,39 @@ def fetch_for_you(limit: int = 10, timeout_ms: int = 30000) -> list[dict]:
         raise RuntimeError("TIKTOK_COOKIES is invalid: " + status["error"])
 
     items: dict[str, dict] = {}
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
-        context = browser.new_context(locale="en-US", viewport={"width": 1280, "height": 900})
-        context.add_cookies(parse_cookie_secret(os.environ["TIKTOK_COOKIES"]))
-        page = context.new_page()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(locale="en-US", viewport={"width": 1280, "height": 900})
+            context.add_cookies(parse_cookie_secret(os.environ["TIKTOK_COOKIES"]))
+            page = context.new_page()
 
-        def on_response(response):
-            if "/api/recommend/item_list" not in response.url:
-                return
+            def on_response(response):
+                if "/api/recommend/item_list" not in response.url:
+                    return
+                try:
+                    payload = response.json()
+                except Exception:
+                    return
+                for item in _iter_videos(payload):
+                    if item["title"]:
+                        items.setdefault(item["id"], item)
+
+            page.on("response", on_response)
             try:
-                payload = response.json()
-            except Exception:
-                return
-            for item in _iter_videos(payload):
-                if item["title"]:
-                    items.setdefault(item["id"], item)
-
-        page.on("response", on_response)
-        try:
-            page.goto("https://www.tiktok.com/foryou", wait_until="domcontentloaded", timeout=timeout_ms)
-            page.wait_for_timeout(2500)
-            _reject_human_verification(page)
-            for _ in range(8):
-                page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                page.wait_for_timeout(1200)
+                page.goto("https://www.tiktok.com/foryou", wait_until="domcontentloaded", timeout=timeout_ms)
+                page.wait_for_timeout(2500)
                 _reject_human_verification(page)
-                if len(items) >= limit:
-                    break
-        finally:
-            browser.close()
+                for _ in range(max_scrolls):
+                    page.mouse.wheel(0, 850)
+                    page.wait_for_timeout(1200)
+                    _reject_human_verification(page)
+                    if len(items) >= limit:
+                        break
+            finally:
+                browser.close()
+    except PlaywrightError as exc:
+        raise RuntimeError(f"TikTok For You failed: {exc}") from exc
 
     results = []
     for item in items.values():
@@ -320,6 +330,7 @@ def fetch_for_you(limit: int = 10, timeout_ms: int = 30000) -> list[dict]:
             "commentCount": item["comments"],
             "createTimeISO": published_at,
             "hashtags": [],
+            "isAd": item.get("isAd", False),
         })
         if len(results) >= limit:
             break
