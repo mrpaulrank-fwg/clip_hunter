@@ -118,6 +118,7 @@ class VideoUnderstandingApplication:
         preprocessor: PreprocessingService | None,
         provider_gateway: VerifiedProviderGateway | None,
         allowed_hosts: Mapping[str, Sequence[str]] | None,
+        provider_configuration_error: str | None = None,
         locator_timeout_seconds: float = MAX_LOCATOR_TIMEOUT_SECONDS,
     ) -> None:
         if (
@@ -131,6 +132,7 @@ class VideoUnderstandingApplication:
         self._preprocessor = preprocessor
         self._provider_gateway = provider_gateway
         self._allowed_hosts = allowed_hosts
+        self._provider_configuration_error = provider_configuration_error
         self._locator_timeout_seconds = min(
             float(locator_timeout_seconds), MAX_LOCATOR_TIMEOUT_SECONDS
         )
@@ -154,7 +156,8 @@ class VideoUnderstandingApplication:
         ):
             issues.append(ReadinessIssue(
                 "multimodal_provider",
-                "No verified multimodal provider is configured",
+                self._provider_configuration_error
+                or "No verified multimodal provider is configured",
             ))
         else:
             verification_id = self._provider_gateway.verification_id

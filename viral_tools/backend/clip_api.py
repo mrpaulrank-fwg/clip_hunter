@@ -57,19 +57,39 @@ _DISABLED_VIDEO_UNDERSTANDING = VideoUnderstandingApplication(
 def _create_video_understanding_application() -> VideoUnderstandingApplication:
     provider_gateway = None
     provider_model = os.environ.get("VIDEO_UNDERSTANDING_MODEL", QWEN_MODEL_ID)
-    provider_base_url = os.environ.get("VIDEO_UNDERSTANDING_BASE_URL", "")
-    provider_api_key = os.environ.get("VIDEO_UNDERSTANDING_API_KEY", "")
-    if (
-        provider_model == QWEN_MODEL_ID
-        and provider_base_url
-        and provider_api_key
-    ):
-        provider_gateway = CloudflareQwenVisionGateway(
-            CloudflareQwenVisionProvider(
-                base_url=provider_base_url,
-                api_token=provider_api_key,
-            )
+    provider_base_url = (
+        os.environ.get("VIDEO_UNDERSTANDING_BASE_URL", "").strip()
+        or os.environ.get("LLM_BASE_URL", "").strip()
+        or os.environ.get("LLM_BASH_URL", "").strip()
+    )
+    provider_api_key = (
+        os.environ.get("VIDEO_UNDERSTANDING_API_KEY", "").strip()
+        or os.environ.get("LLM_API_KEY", "").strip()
+    )
+    provider_configuration_error = None
+    if provider_model != QWEN_MODEL_ID:
+        provider_configuration_error = (
+            "Configured VIDEO_UNDERSTANDING_MODEL is unsupported by this adapter"
         )
+    elif not provider_base_url or not provider_api_key:
+        provider_configuration_error = (
+            "Configure VIDEO_UNDERSTANDING_BASE_URL and "
+            "VIDEO_UNDERSTANDING_API_KEY, or provide a Cloudflare LLM endpoint "
+            "and LLM_API_KEY"
+        )
+    else:
+        try:
+            provider_gateway = CloudflareQwenVisionGateway(
+                CloudflareQwenVisionProvider(
+                    base_url=provider_base_url,
+                    api_token=provider_api_key,
+                )
+            )
+        except ValueError:
+            provider_configuration_error = (
+                "Cloudflare video provider settings are invalid; expected the "
+                "HTTPS Workers AI OpenAI-compatible account endpoint"
+            )
 
     preprocessor = None
     if all(shutil.which(binary) for binary in ("ffmpeg", "ffprobe", "bwrap")):
@@ -80,6 +100,7 @@ def _create_video_understanding_application() -> VideoUnderstandingApplication:
         preprocessor=preprocessor,
         provider_gateway=provider_gateway,
         allowed_hosts={"tiktok": tuple(TIKTOK_PLAYBACK_HOSTS)},
+        provider_configuration_error=provider_configuration_error,
     )
 
 
@@ -147,8 +168,23 @@ class SuggestionsRequest(BaseModel):
 
 
 @router.get("/status")
-async def get_status():
-    return clip_engine.status()
+async def get_status(request: Request):
+    status = clip_engine.status()
+    application = (
+        getattr(request.app.state, "video_understanding_application", None)
+        or _DISABLED_VIDEO_UNDERSTANDING
+    )
+    issues = application.readiness_issues()
+    video_model = os.environ.get("VIDEO_UNDERSTANDING_MODEL", QWEN_MODEL_ID)
+    status["video_understanding"] = {
+        "model": video_model,
+        "ready": not issues,
+        "issues": [
+            {"dependency": issue.dependency, "reason": issue.reason}
+            for issue in issues
+        ],
+    }
+    return status
 
 
 @router.post("/suggestions")
