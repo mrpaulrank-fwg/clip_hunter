@@ -511,6 +511,7 @@ def _terminal_result(
         model=provider.model if provider else None,
         provider_request_id=provider.request_id if provider else None,
         provider_response_id=None,
+        scene_boundaries=(),
         claims=claims,
         metadata=request.metadata,
         uncertainties=(),
@@ -746,6 +747,7 @@ def validate_analysis(
         )
 
     evaluation = None
+    scene_boundaries = ()
     if (
         probe is not None
         and probe.succeeded
@@ -754,6 +756,8 @@ def validate_analysis(
         and probe.video_duration_seconds > 0
     ):
         scene_detection = _valid_scene_detection(request, probe, failures)
+        if scene_detection is not None and scene_detection.succeeded:
+            scene_boundaries = scene_detection.boundaries
         evaluation = evaluate_acceptance(
             duration_seconds=probe.video_duration_seconds,
             source_frame_duration_seconds=_probed_frame_duration_seconds(probe),
@@ -866,6 +870,7 @@ def validate_analysis(
         model=provenance.model if provenance else None,
         provider_request_id=provenance.request_id if provenance else None,
         provider_response_id=provider_response_id,
+        scene_boundaries=scene_boundaries,
         claims=claims,
         metadata=request.metadata,
         uncertainties=uncertainty,

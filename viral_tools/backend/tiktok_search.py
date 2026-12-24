@@ -6,9 +6,20 @@ import base64
 import json
 import os
 import re
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
+
+
+TIKTOK_PLAYBACK_HOSTS = frozenset({
+    "v16-webapp-prime.tiktok.com",
+    "webapp-sg.tiktok.com",
+})
+_PLAYBACK_URL_MAX_AGE_SECONDS = 30 * 60
+_for_you_playback_urls: dict[str, tuple[str, float]] = {}
+_for_you_playback_lock = threading.Lock()
 
 
 def _load_backend_env() -> None:
@@ -123,7 +134,7 @@ def cookie_secret_status() -> dict:
         }
 
 
-def _iter_videos(value):
+def _iter_video_records(value):
     if isinstance(value, dict):
         video_id = str(value.get("id") or "")
         video = value.get("video") or {}
@@ -146,12 +157,85 @@ def _iter_videos(value):
                 "createTime": value.get("createTime"),
                 "textLanguage": value.get("textLanguage") or "",
                 "isAd": bool(value.get("isAd")),
-            }
+            }, str(video.get("playAddr") or video.get("downloadAddr") or "")
         for child in value.values():
-            yield from _iter_videos(child)
+            yield from _iter_video_records(child)
     elif isinstance(value, list):
         for child in value:
-            yield from _iter_videos(child)
+            yield from _iter_video_records(child)
+
+
+def _iter_videos(value):
+    for item, _media_url in _iter_video_records(value):
+        yield item
+
+
+def _collect_hydration_videos(payload: dict, items: dict[str, dict]) -> None:
+    for item, media_url in _iter_video_records(payload):
+        if item["title"]:
+            items.setdefault(item["id"], item)
+            _remember_for_you_playback_url(item["id"], media_url)
+
+
+def _remember_for_you_playback_url(video_id: str, media_url: str) -> None:
+    try:
+        parsed = urlsplit(media_url)
+    except ValueError:
+        return
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname not in TIKTOK_PLAYBACK_HOSTS
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+    ):
+        return
+    expiration = parse_qs(parsed.query).get("expire", [None])[0]
+    ttl = _PLAYBACK_URL_MAX_AGE_SECONDS
+    if expiration and expiration.isdigit():
+        ttl = min(ttl, int(expiration) - int(time.time()) - 60)
+    if ttl <= 0:
+        return
+    cached_at = time.time()
+    with _for_you_playback_lock:
+        expired_ids = [
+            cached_id
+            for cached_id, (_url, expires_at) in _for_you_playback_urls.items()
+            if expires_at <= cached_at
+        ]
+        for cached_id in expired_ids:
+            del _for_you_playback_urls[cached_id]
+        _for_you_playback_urls[video_id] = (media_url, cached_at + ttl)
+
+
+def cached_for_you_media_url(video_id: str) -> str | None:
+    """Return a short-lived URL captured from the authenticated For You response."""
+    with _for_you_playback_lock:
+        cached = _for_you_playback_urls.get(video_id)
+        if cached is None:
+            return None
+        media_url, expires_at = cached
+        if expires_at <= time.time():
+            del _for_you_playback_urls[video_id]
+            return None
+        return media_url
+
+
+def _ingest_page_hydration(page, items: dict[str, dict], playwright_error) -> None:
+    try:
+        state_text = page.locator(
+            "script#__UNIVERSAL_DATA_FOR_REHYDRATION__"
+        ).text_content(timeout=1000)
+    except playwright_error:
+        return
+    if not state_text:
+        return
+    try:
+        payload = json.loads(state_text)
+    except json.JSONDecodeError:
+        return
+    if isinstance(payload, dict):
+        _collect_hydration_videos(payload, items)
 
 
 def _reject_human_verification(page) -> None:
@@ -285,19 +369,22 @@ def fetch_for_you(
                     payload = response.json()
                 except Exception:
                     return
-                for item in _iter_videos(payload):
+                for item, media_url in _iter_video_records(payload):
                     if item["title"]:
                         items.setdefault(item["id"], item)
+                        _remember_for_you_playback_url(item["id"], media_url)
 
             page.on("response", on_response)
             try:
                 page.goto("https://www.tiktok.com/foryou", wait_until="domcontentloaded", timeout=timeout_ms)
                 page.wait_for_timeout(2500)
                 _reject_human_verification(page)
+                _ingest_page_hydration(page, items, PlaywrightError)
                 for _ in range(max_scrolls):
                     page.mouse.wheel(0, 850)
                     page.wait_for_timeout(1200)
                     _reject_human_verification(page)
+                    _ingest_page_hydration(page, items, PlaywrightError)
                     if len(items) >= limit:
                         break
             finally:

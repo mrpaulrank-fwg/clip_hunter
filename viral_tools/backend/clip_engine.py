@@ -19,6 +19,17 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 import tiktok_favorites
+from video_understanding.application import (
+    CandidateEnrichment,
+    CandidateMediaReference,
+    VideoUnderstandingApplication,
+    TrustedAuthorizationContext,
+)
+from video_understanding.contracts import (
+    AnalysisFailure,
+    AnalysisFailureCode,
+    VideoUnderstandingOutcome,
+)
 
 YT_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 YT_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
@@ -1187,7 +1198,64 @@ def taste_prompt_profile(profile):
     }
 
 
-async def run_research(request, *, client=None, now=None, counter=search_counter):
+def _video_candidate_reference(clip):
+    platform_prefix = {"youtube": "yt", "tiktok": "tt"}.get(clip["platform"])
+    prefix, separator, source_id = clip["id"].partition(":")
+    if (
+        not platform_prefix
+        or prefix != platform_prefix
+        or not separator
+        or not source_id
+    ):
+        raise ValueError("Candidate ID does not match its media platform")
+    return CandidateMediaReference(
+        candidate_id=clip["id"],
+        source_id=source_id,
+        platform=clip["platform"],
+        page_url=clip["url"],
+    )
+
+
+async def _video_enrichment_sidecar(
+    application,
+    clips,
+    authorization,
+    warnings,
+):
+    candidates = [_video_candidate_reference(clip) for clip in clips]
+    try:
+        return await application.enrich_shortlist(
+            candidates,
+            authorization=authorization,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        failure = AnalysisFailure(
+            AnalysisFailureCode.APPLICATION_FAILED,
+            "application_integration",
+            f"Video Understanding enrichment failed ({type(exc).__name__})",
+        )
+        warnings.append(warning("video_understanding_failed", type(exc).__name__))
+        return {
+            candidate.candidate_id: CandidateEnrichment(
+                candidate_id=candidate.candidate_id,
+                outcome=VideoUnderstandingOutcome.FAILED,
+                failure=failure,
+            )
+            for candidate in candidates
+        }
+
+
+async def run_research(
+    request,
+    *,
+    client=None,
+    now=None,
+    counter=search_counter,
+    video_understanding: VideoUnderstandingApplication | None = None,
+    authorization: TrustedAuthorizationContext | None = None,
+):
     now = now or datetime.now(timezone.utc)
     hints = parse_hints(request["query"])
     if request.get("ignore_time_words"):
@@ -1254,6 +1322,7 @@ async def run_research(request, *, client=None, now=None, counter=search_counter
     feed_dropped_counts = Counter()
     search_failures = []
     verdicts = {}
+    video_sidecar = {}
     comments_attached = 0
     plan = None
     try:
@@ -1299,6 +1368,10 @@ async def run_research(request, *, client=None, now=None, counter=search_counter
 
         feed_queue = pick_for_judging(feed_kept)
         feed_errors = []
+        if video_understanding is not None and feed_queue:
+            video_sidecar.update(await _video_enrichment_sidecar(
+                video_understanding, feed_queue, authorization, warnings
+            ))
         if feed_queue and llm_ready():
             verdicts, feed_errors = await judge_clips(
                 client, brief, feed_queue, language, taste_profile
@@ -1341,6 +1414,10 @@ async def run_research(request, *, client=None, now=None, counter=search_counter
         dropped.extend(fallback_dropped)
         additional_kept = other_kept + fallback_kept
         additional_queue = pick_for_judging(additional_kept)
+        if video_understanding is not None and additional_queue:
+            video_sidecar.update(await _video_enrichment_sidecar(
+                video_understanding, additional_queue, authorization, warnings
+            ))
         if additional_queue and llm_ready():
             comments_attached = await attach_youtube_comments(
                 client, additional_queue, opts, warnings
@@ -1391,7 +1468,7 @@ async def run_research(request, *, client=None, now=None, counter=search_counter
     unverified.sort(key=lambda c: c["viral_score"], reverse=True)
     top_n = opts["top_n"]
 
-    return {
+    response = {
         "plan": plan,
         "effective": {
             "time_window": opts["time_window"],
@@ -1426,3 +1503,6 @@ async def run_research(request, *, client=None, now=None, counter=search_counter
         "taste_profile": taste_data.get("summary") if taste_profile else None,
         "warnings": warnings,
     }
+    if video_understanding is not None:
+        response["video_understanding"] = video_sidecar
+    return response

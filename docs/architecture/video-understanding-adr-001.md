@@ -1,12 +1,12 @@
 # Video Understanding Architecture — ADR-001
 
-**Phase:** 1 — architecture; implementation status recorded below
-**Status:** Phase 1 accepted; Phase 2A/2B authorized separately; Phase 2C/2D are not authorized
-**Baseline:** branch `codespace-automatic-computing-machine-qvp7qw7rg9ww3xj5q`, HEAD `51259740e0ce5dfa1e44707e7b6bc5d5aac8c15c`, upstream `origin/codespace-automatic-computing-machine-qvp7qw7rg9ww3xj5q`. The branch has no ahead/behind commits. `.vscode/settings.json` has an unrelated worktree modification and is out of scope.
+**Phase:** Phase 3 — frame-based provider integration in progress; not accepted
+**Status:** The Qwen frame adapter was live-tested with synthetic frames. For You hydration parsing and a local-owner-only TikTok playback locator now resolve real feed candidates through an exact-host allowlist. Runtime readiness is still `NOT_CONFIGURED`: this environment has no dedicated `VIDEO_UNDERSTANDING_BASE_URL` and `VIDEO_UNDERSTANDING_API_KEY`, so no media was downloaded for analysis and no TikTok frames were sent to a provider. No end-to-end video-analysis success is claimed.
+**Checkpoint baseline:** branch `codespace-automatic-computing-machine-qvp7qw7rg9ww3xj5q`, HEAD `1c14bf1de59ffdef967c767bf6391001fc992ee0`, upstream `origin/codespace-automatic-computing-machine-qvp7qw7rg9ww3xj5q` (one commit ahead, zero behind at Phase 2C start). `.vscode/settings.json` has an unrelated worktree modification and is out of scope.
 
 ## Context
 
-The current TikTok path discovers For You entries and Favorites links, normalizes metadata, and passes text candidate cards to an LLM judge. The judge prompt explicitly says it cannot watch the video. The UI displays thumbnails, but those images are not included in the judge request. See [`clip_engine.py`](../../viral_tools/backend/clip_engine.py), [`tiktok_search.py`](../../viral_tools/backend/tiktok_search.py), [`tiktok_favorites.py`](../../viral_tools/backend/tiktok_favorites.py), and [`tools.jsx`](../../viral_tools/web/src/tools.jsx).
+The current TikTok path discovers For You entries and Favorites links, normalizes metadata, and passes text candidate cards to an LLM judge. The judge prompt explicitly says it cannot watch the video. Video Understanding remains an evidence sidecar and does not change Discovery or Ranking. The UI displays thumbnails, but those images are not included in the judge request. See [`clip_engine.py`](../../viral_tools/backend/clip_engine.py), [`tiktok_search.py`](../../viral_tools/backend/tiktok_search.py), [`tiktok_favorites.py`](../../viral_tools/backend/tiktok_favorites.py), and [`tools.jsx`](../../viral_tools/web/src/tools.jsx).
 
 Favorites are a **reference-video dataset**; For You entries are a **candidate-video dataset**. Both must use the same authorized media resolution, preprocessing, provider, evidence validation, and caching interfaces. Existing Discovery, filtering, and Ranking remain authoritative.
 
@@ -29,13 +29,23 @@ backend/video_understanding/
   cache.py
 ```
 
+Phase 2C orchestration reuses the existing resolver, preprocessor, provider invocation wrapper, and validator. `service.py` separates the workflow coordinator, evidence preparation, provider gateway, failure handling, and result assembly. Application readiness is checked before media retrieval; without a configured multimodal provider it returns `NOT_CONFIGURED` and emits no AI claims. This is not a successful video analysis.
+
 `clip_engine.py` consumes one service interface, conceptually:
 
 ```text
-VideoUnderstandingService.analyze(VideoAnalysisRequest) -> VideoAnalysisResult
+VideoUnderstandingService.analyze(VideoUnderstandingRequest) -> VideoUnderstandingResult
 ```
 
 It must not create another Discovery or Ranking engine.
+
+### Phase 2D application integration finding
+
+The existing candidate enrichment seam is after `hard_filter`/`pick_for_judging` and before `judge_clips` in `clip_engine.run_research()`. The API delegates to that engine through `clip_api.search_clips()`. The repository still has no production `AuthorizedMediaLocator` or secure resolver factory/host allowlist, so production media access and candidate activation remain blocked. The Qwen provider adapter is available as an explicit dependency but is not wired into the production search path. Existing discovery, filtering, metadata judgment, and ranking remain unchanged.
+
+TikTok Playwright searches now require either a direct loopback peer with no forwarded-client headers or a server-middleware authorization context. This route-level restriction protects the server-owned TikTok session from unauthenticated public callers; it is not a substitute for application authentication behind a public proxy. The default local Uvicorn deployment should remain bound to loopback.
+
+Phase 2D's local end-to-end verification uses an ephemeral local HTTPS fixture, the real `SecureMediaResolver`, the real sandboxed `VideoPreprocessor`, and the provider-not-configured path. It verifies retrieved-byte, extracted-frame/audio hashes and provenance, and reports `NOT_CONFIGURED` without AI claims. This verifies the local pipeline boundary only; it is not production TikTok access or AI video understanding.
 
 ## Architecture flow
 
@@ -49,10 +59,12 @@ POST /search
                → MediaResolver (authorized media only)
                → VideoProbe
                → FrameExtractor / AudioExtractor / SceneDetector
-               → Vision/Video Provider Adapter
-               → TemporalReasoner / StoryAnalyzer
-               → backend validates evidence and assigns status
-               → VideoCache
+               → EvidenceService
+               → provider configured?
+                   ├─ no → NOT_CONFIGURED; retain extraction provenance only
+                   └─ yes → ProviderGateway
+                       → backend validates evidence and assigns status
+                       → ResultAssembler
            → existing judge_clips consumes metadata + validated evidence
            → existing filters, thresholds and ranking
 ```
@@ -63,18 +75,23 @@ Favorites samples are not returned as recommendations. For You remains the candi
 
 All timestamps, hashes, IDs, modality claims, and source facts must be derived from actual retrieval/probe/extraction/provider records. Unknown values remain `null`. A page URL or thumbnail is never proof of video retrieval.
 
-- **`MediaSource`** — role (`REFERENCE` / `CANDIDATE`), platform, source video ID, page URL, resolver method, authorization outcome and provenance. Keep ephemeral media URLs/credentials internal and redact them from logs.
+- **`MediaSource`** — role (`REFERENCE` / `CANDIDATE`), platform, source video ID, page URL, resolver method, authorization outcome and provenance. `AUTHORIZED` on the request is not proof of authorization; the trusted server-side locator must independently authorize the exact source and return a matching source/platform, authorized decision and non-empty provenance ID. Keep ephemeral media URLs/credentials internal and redact them from logs.
+- **Resolved-media provenance** — retain the locator’s authorization provenance ID, actual media SHA-256 and the normalized hostname sequence used for the initial request and each redirect. Hostnames do not include paths, query strings or signed URL material.
 - **`MediaProbeResult`** — probe outcome, SHA-256 of retrieved bytes, byte size, container/MIME, video/audio streams, codec, dimensions, actual duration, and failure reason.
 - **`ExtractedFrame`** — ID and image hash from a successfully extracted frame; source-media hash; timestamp derived from actual PTS/timebase; optional detected scene reference. No record is created for a failed or merely requested frame.
 - **`AudioSegment`** — ID and hash from successfully extracted audio; source-media hash; actual start/end offsets; audio-analysis/transcription provenance. A transcript alone is not proof that non-speech audio was analyzed.
 - **`VideoAnalysisRequest`** — request/candidate ID, source role, `MediaSource`, required modalities, and bounded preprocessing/sampling policy.
 - **`VideoAnalysisResult`** — backend-assigned status, evidence, provider request/response provenance, coverage, uncertainty, and structured failures.
 - **`VideoEvidence`** — source and provenance; media hash; actual duration; extracted-frame count and actual timestamps; audio availability and coverage; video sampling coverage/mode; provider/model and config versions; evidence references; uncertainties; failure reasons; and separately labeled metadata context.
+- **Phase 3 provider selection:** Cloudflare Workers AI `@cf/qwen/qwen3.8-27b` is the frame-based visual-description provider. It receives ordered JPEG frames as data URLs through the OpenAI-compatible `/ai/v1/chat/completions` endpoint; the adapter verifies frame hashes, media identity, decoder timestamps, order, and payload format before sending. The adapter sends frames only: extracted audio and candidate metadata are not forwarded, and an audio-bearing source is explicitly reported as `PARTIAL_VIDEO_ANALYSIS`. Thumbnail-only input is rejected. This model is not treated as native-video or audio-capable.
+- **Phase 3 live synthetic test (2026-12-24):** The real `VideoUnderstandingService` and sandboxed FFmpeg preprocessing processed a locally generated, user-approved six-second color-bar clip and sent three timestamped extracted frames to the live Cloudflare endpoint. Cloudflare returned response ID `id-1798123467307`; backend validation accepted the visual claim against all three extracted frame IDs. The result was correctly `PARTIAL_VIDEO_ANALYSIS` / `PARTIAL`, because only three frames were submitted and this does not meet the eight-frame minimum coverage policy. This is provider-path evidence only, not production media authorization or application acceptance.
 - **`VideoAnalysisStatus`** — `VIDEO_CONTENT_ANALYZED`, `PARTIAL_VIDEO_ANALYSIS`, `THUMBNAIL_ONLY`, `METADATA_ONLY`, `MEDIA_UNAVAILABLE`, `MEDIA_ACCESS_DENIED`, `UNSUPPORTED_MEDIA`, `ANALYSIS_FAILED`.
 
 Provider output must use only evidence IDs supplied in that provider request. The backend validates every ID against extraction records, verifies each frame’s media hash and provenance, and ensures the provider input included the referenced modality. A claim with a missing, fabricated, or mismatched evidence reference is rejected and cannot affect ranking. Provider output never chooses the final status.
 
 The provider response contains claims and a response ID only; it cannot acknowledge which frame or audio IDs it processed. A trusted invocation wrapper records the exact in-memory payload manifest and submitted evidence IDs, invokes the adapter, and mints a process-local HMAC-signed `ProviderExecutionEvidence` only after the adapter returns successfully. Backend validation checks that receipt against the request, media hash, modalities, payload hashes, and response ID; only receipt-bound submitted IDs count toward the sampling policy. The receipt attests to the trusted adapter invocation and completed return, not independent observation of the remote model’s internal attention or reasoning. Provider adapters are therefore part of the trusted computing boundary.
+
+The orchestration outcome is separate from `VideoAnalysisStatus`: `SUCCEEDED` is reserved for backend-validated `VIDEO_CONTENT_ANALYZED`; `PARTIAL` for validated partial analysis; `REJECTED` for invalid requests or authorization refusal; `INVALID_MEDIA` for unsupported/probe-invalid media; `MEDIA_UNAVAILABLE` for missing media; `PROVIDER_TIMEOUT` for timed-out calls; `INVALID_RESPONSE` for malformed provider responses; `NEEDS_REVIEW` for rejected claims or evidence-integrity issues; `FAILED` for other explicit pipeline/provider failures; and `NOT_CONFIGURED` when preprocessing completed but no multimodal provider was supplied. In the latter case, extracted timestamps, scene boundaries, hashes, and provenance may be returned, but no visual/audio claims are invented.
 
 Timestamp tolerance is derived from the successful probe’s verified frame-rate rational (`denominator / numerator`). Missing, malformed, or non-positive frame-rate values prevent frame timestamp validation; a caller-supplied per-frame tolerance is not accepted.
 
@@ -122,12 +139,15 @@ DISCOVERED → RESOLVING
   ├─ access refused / CAPTCHA → MEDIA_ACCESS_DENIED
   └─ authorized bytes → PROBING
        ├─ unsupported format/duration → UNSUPPORTED_MEDIA
-       └─ supported media → PREPROCESSING → PROVIDER_ANALYSIS → VALIDATION
-            ├─ thumbnail only analyzed → THUMBNAIL_ONLY
-            ├─ metadata only → METADATA_ONLY
-            ├─ actual evidence, acceptance criteria fail → PARTIAL_VIDEO_ANALYSIS
-            ├─ provider/processing failure, no usable analysis → ANALYSIS_FAILED
-            └─ actual evidence and all criteria pass → VIDEO_CONTENT_ANALYZED
+       └─ supported media → PREPROCESSING → EVIDENCE_COLLECTION
+            └─ provider configured?
+                 ├─ no → NOT_CONFIGURED (extraction evidence only)
+                 └─ yes → PROVIDER_ANALYSIS → VALIDATION
+                      ├─ thumbnail only analyzed → THUMBNAIL_ONLY
+                      ├─ metadata only → METADATA_ONLY
+                      ├─ actual evidence, acceptance criteria fail → PARTIAL_VIDEO_ANALYSIS
+                      ├─ provider/processing failure, no usable analysis → ANALYSIS_FAILED
+                      └─ actual evidence and all criteria pass → VIDEO_CONTENT_ANALYZED
 ```
 
 The backend—not the model—computes acceptance metrics and assigns the terminal status.
@@ -136,8 +156,8 @@ The backend—not the model—computes acceptance metrics and assigns the termin
 
 All values below are proposed v1 hard limits and must be enforced by the backend/worker, not requested of the model.
 
-- **SSRF / DNS rebinding:** allow only explicitly supported HTTPS media hosts and resolution methods. Disable automatic redirects. On every redirect, revalidate scheme, hostname and DNS results. Reject loopback, private, link-local, multicast, reserved, unspecified and cloud-metadata IP ranges for IPv4 and IPv6. Pin the connection to a validated public address while preserving TLS hostname verification/SNI; do not perform a second unconstrained DNS resolution at connect time.
-- **Redirects:** maximum **5** hops; every hop must pass the same allowlist, DNS/IP and HTTPS checks. Reject credentials in URLs, nonstandard ports unless explicitly allowlisted, and redirects to unrelated hosts.
+- **SSRF / DNS rebinding:** allow only explicitly supported HTTPS media hosts and resolution methods. Allowlist entries are exact normalized hostnames; wildcard entries and implicit subdomain matching are rejected. Disable automatic redirects. On every redirect, revalidate scheme, exact hostname and DNS results. Reject loopback, private, link-local, multicast, reserved, unspecified and cloud-metadata IP ranges for IPv4 and IPv6. Pin the connection to a validated public address while preserving TLS hostname verification/SNI; do not perform a second unconstrained DNS resolution at connect time.
+- **Redirects:** maximum **5** hops; every hop must pass the same exact-host, DNS/IP and HTTPS checks. Record the normalized hostname chain with the resolution provenance. Reject credentials in URLs, nonstandard ports unless explicitly allowlisted, and redirects to unrelated hosts.
 - **Network isolation:** FFmpeg runs with separate user, PID and network namespaces, as UID/GID `65534` with capabilities dropped. It receives only a local, bounded input file and has no network access. Disable network-capable FFmpeg protocols; use fixed argument arrays, never shell interpolation.
 - **Resource limits:** maximum download **100 MiB**; maximum media duration **180 seconds**; maximum submitted frames **48**; maximum decoded frame dimension **8 megapixels** before downscaling; maximum worker memory **512 MiB**; maximum worker CPU time **60 seconds**; maximum worker wall time **60 seconds**; maximum worker task count **128** using a per-worker cgroup v2 `pids.max`. Probe output, diagnostics, frame images, audio output, and file descriptors are bounded. Provider calls have a separate **60-second** timeout. The worker fails closed if required user/PID namespaces or the delegated cgroup process controller are unavailable. Exceeding a limit produces an explicit failure/partial status, not an unbounded retry.
 - **Malformed/malicious media:** run as an unprivileged isolated worker/container with CPU, memory, file-descriptor and process limits. Cap probe/analyze duration and decompression; reject malformed stream tables and inconsistent duration/PTS; never execute embedded content. Terminate timed-out workers and discard temporary media securely.
@@ -157,7 +177,9 @@ The evidence cache key must include platform/source ID, verified media SHA-256, 
 
 ## Error handling
 
-Return per-video status, structured failure code/stage and any valid partial evidence. Do not broadly catch errors and return a success-shaped object. Reject invalid provider evidence references before scoring; record that rejection and omit the affected claims. Provider/network timeouts, blocked media, unsupported formats, decode limits and malformed media must remain distinguishable. Metadata-only fallback is allowed only when labeled as such.
+Return per-video status, structured failure code/stage and any valid partial evidence. Do not broadly catch errors and return a success-shaped object. Validate the provider response envelope and claim structure before minting invocation evidence; reject invalid provider evidence references before scoring, record that rejection, and omit the affected claims. Provider/network timeouts, blocked media, unsupported formats, decode limits and malformed media must remain distinguishable. Metadata-only fallback is allowed only when labeled as such.
+
+Phase 2E keeps `VideoAnalysisStatus` and the evidence validator authoritative; workflow outcomes add failure specificity without upgrading analysis status. A provider timeout or invalid response cannot produce a successful result. Invalid provider claims produce `NEEDS_REVIEW` while retaining validator-produced evidence and rejected claim IDs.
 
 ## ADR-001
 
@@ -176,4 +198,4 @@ Return per-video status, structured failure code/stage and any valid partial evi
 
 ## Review gate
 
-This document records the accepted architecture and security boundaries. Source changes require separate explicit authorization for each implementation phase. Phase 2C and Phase 2D remain unauthorized.
+The Phase 3 Qwen adapter has passed isolated provider tests and a live synthetic-frame request. A live zero-scroll For You check returned three candidates (two organic), and the locator resolved one candidate to an authorized playback source without exposing its signed URL. The exact observed media hosts are the only TikTok hosts allowed by the resolver. Runtime provider execution remains blocked because dedicated video-provider credentials are not configured; the general `LLM_API_KEY` is intentionally not reused for Cloudflare. No actual TikTok media hash, extracted frame evidence, or provider request ID exists for this run. Qwen does not process audio, so any eventual frame-based result with omitted audio remains partial. Full AI video understanding is not complete.

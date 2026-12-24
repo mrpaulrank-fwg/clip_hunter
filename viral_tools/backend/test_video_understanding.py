@@ -544,6 +544,7 @@ class VideoUnderstandingValidationTests(unittest.TestCase):
         )
         self.assertEqual(result.status, VideoAnalysisStatus.PARTIAL_VIDEO_ANALYSIS)
         self.assertEqual(result.evidence.scene_change_coverage, 0.0)
+        self.assertEqual(result.evidence.scene_boundaries, scene.boundaries)
 
     def test_insufficient_audio_coverage_remains_partial(self):
         audio_bytes = b"audio"

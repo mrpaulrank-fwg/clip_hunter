@@ -1,3 +1,4 @@
+import asyncio
 import sys
 import unittest
 import json
@@ -9,6 +10,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import clip_engine
 import tiktok_search
+from video_understanding.application import VideoUnderstandingApplication
+from video_understanding.contracts import (
+    AnalysisFailureCode,
+    VideoUnderstandingOutcome,
+)
+
+
+class _BrokenVideoUnderstandingApplication:
+    def __init__(self):
+        self.batches = []
+
+    async def enrich_shortlist(self, candidates, *, authorization):
+        self.batches.append([candidate.candidate_id for candidate in candidates])
+        raise RuntimeError("fixture-only failure")
 
 
 class TikTokFallbackTests(unittest.IsolatedAsyncioTestCase):
@@ -262,19 +277,243 @@ class TikTokFallbackTests(unittest.IsolatedAsyncioTestCase):
                 clip_engine,
                 "judge_clips",
                 new=AsyncMock(return_value=(verdicts, [])),
-            ),
+            ) as judge,
             patch.object(clip_engine, "attach_youtube_comments", new=AsyncMock(return_value=0)),
         ):
             result = await clip_engine.run_research(
                 request,
                 client=object(),
                 now=datetime(2026, 12, 11, tzinfo=timezone.utc),
+                video_understanding=VideoUnderstandingApplication(
+                    locator=None,
+                    preprocessor=None,
+                    provider_gateway=None,
+                    allowed_hosts=None,
+                ),
+                authorization=None,
+            )
+            failed_enrichment_result = await clip_engine.run_research(
+                request,
+                client=object(),
+                now=datetime(2026, 12, 11, tzinfo=timezone.utc),
+                video_understanding=_BrokenVideoUnderstandingApplication(),
+                authorization=None,
             )
         self.assertEqual(len(result["results"]), 1)
         self.assertEqual(result["results"][0]["match_score"], 88)
         self.assertEqual(len(result["rejected"]), 1)
         self.assertEqual(result["rejected"][0]["match_score"], 62)
         self.assertEqual(result["effective"]["platforms"], ["tiktok_playwright"])
+        self.assertEqual(
+            list(result["video_understanding"]),
+            [clip["id"] for clip in judge.await_args.args[2]],
+        )
+        self.assertTrue(all(
+            item.outcome is VideoUnderstandingOutcome.NOT_CONFIGURED
+            for item in result["video_understanding"].values()
+        ))
+        self.assertEqual(
+            [clip["id"] for clip in failed_enrichment_result["results"]],
+            [clip["id"] for clip in result["results"]],
+        )
+        self.assertEqual(
+            [
+                clip["match_score"]
+                for clip in failed_enrichment_result["results"]
+            ],
+            [clip["match_score"] for clip in result["results"]],
+        )
+        self.assertTrue(all(
+            item.outcome is VideoUnderstandingOutcome.FAILED
+            and item.failure.code is AnalysisFailureCode.APPLICATION_FAILED
+            for item in failed_enrichment_result["video_understanding"].values()
+        ))
+        self.assertIn(
+            {"code": "video_understanding_failed", "detail": "RuntimeError"},
+            failed_enrichment_result["warnings"],
+        )
+
+    async def test_video_understanding_failures_preserve_both_shortlists_and_ranking(self):
+        fixture_path = Path(__file__).parent / "tests" / "fixtures" / "items.json"
+        feed_item, fallback_item = json.loads(
+            fixture_path.read_text(encoding="utf-8")
+        )[:2]
+        fallback_clip = clip_engine.tiktok_clip(fallback_item, 1)
+        request = {
+            "query": "funny fail plot twist",
+            "instruction": "",
+            "category": "funny_fails",
+            "category_guidance": "",
+            "seed_query": "",
+            "platforms": ["tiktok"],
+            "time_window": "7d",
+            "ignore_time_words": True,
+            "max_seconds": 15,
+            "min_seconds": 5,
+            "top_n": 2,
+            "min_score": 70,
+            "min_views": 0,
+            "min_likes": 0,
+            "content_language": "",
+            "exclude_words": [],
+            "single_clip_only": True,
+            "region": "",
+            "reply_language": "en",
+            "include_comments": False,
+            "learn_from_favorites": False,
+            "liked": [],
+            "disliked": [],
+            "blocked_ids": [],
+        }
+        plan = {
+            "source": "fixture",
+            "intent": "A funny fail with a twist",
+            "must_have": [],
+            "must_not": [],
+            "youtube_queries": [],
+            "tiktok_queries": ["funny fail plot twist"],
+        }
+
+        class BrokenApplication:
+            def __init__(self):
+                self.batches = []
+
+            async def enrich_shortlist(self, candidates, *, authorization):
+                self.batches.append(
+                    [candidate.candidate_id for candidate in candidates]
+                )
+                raise RuntimeError("fixture-only failure")
+
+        async def run_with(video_understanding, judge_batches):
+            async def judge(_client, _brief, clips, _language, _taste=None):
+                ids = [clip["id"] for clip in clips]
+                judge_batches.append(ids)
+                return ({
+                    clip_id: {
+                        "match_score": 88 if clip_id.endswith("0001") else 82,
+                        "viral_score": 70,
+                    }
+                    for clip_id in ids
+                }, [])
+
+            with (
+                patch.object(
+                    clip_engine,
+                    "env",
+                    side_effect=lambda name, default="": {
+                        "TIKTOK_COOKIES": "configured",
+                    }.get(name, default),
+                ),
+                patch.object(
+                    clip_engine, "make_plan", new=AsyncMock(return_value=plan)
+                ),
+                patch.object(
+                    clip_engine,
+                    "cached_for_you_items",
+                    new=AsyncMock(return_value=[feed_item]),
+                ),
+                patch.object(
+                    clip_engine,
+                    "search_tiktok_search",
+                    new=AsyncMock(return_value=([fallback_clip], {})),
+                ) as fallback_search,
+                patch.object(clip_engine, "llm_ready", return_value=True),
+                patch.object(
+                    clip_engine, "judge_clips", new=AsyncMock(side_effect=judge)
+                ),
+                patch.object(
+                    clip_engine,
+                    "attach_youtube_comments",
+                    new=AsyncMock(return_value=0),
+                ),
+            ):
+                response = await clip_engine.run_research(
+                    request,
+                    client=object(),
+                    now=datetime(2026, 12, 11, tzinfo=timezone.utc),
+                    video_understanding=video_understanding,
+                    authorization=None,
+                )
+            return response, fallback_search
+
+        baseline_judge_batches = []
+        baseline, baseline_fallback_search = await run_with(
+            None, baseline_judge_batches
+        )
+        broken_application = BrokenApplication()
+        failing_judge_batches = []
+        failed, failed_fallback_search = await run_with(
+            broken_application, failing_judge_batches
+        )
+
+        self.assertEqual(baseline_fallback_search.await_count, 1)
+        self.assertEqual(failed_fallback_search.await_count, 1)
+        self.assertEqual(len(baseline_judge_batches), 2)
+        self.assertEqual(len(failing_judge_batches), 2)
+        self.assertEqual(
+            broken_application.batches,
+            failing_judge_batches,
+        )
+        self.assertEqual(failing_judge_batches, baseline_judge_batches)
+        self.assertEqual(
+            list(failed["video_understanding"]),
+            [candidate_id for batch in failing_judge_batches for candidate_id in batch],
+        )
+        self.assertTrue(all(
+            enrichment.outcome is VideoUnderstandingOutcome.FAILED
+            and enrichment.failure.code is AnalysisFailureCode.APPLICATION_FAILED
+            for enrichment in failed["video_understanding"].values()
+        ))
+
+        failure_warnings = [
+            item for item in failed["warnings"]
+            if item["code"] == "video_understanding_failed"
+        ]
+        self.assertEqual(
+            failure_warnings,
+            [
+                {"code": "video_understanding_failed", "detail": "RuntimeError"},
+                {"code": "video_understanding_failed", "detail": "RuntimeError"},
+            ],
+        )
+        self.assertNotIn(
+            "fixture-only failure",
+            json.dumps(failed["warnings"]),
+        )
+        self.assertEqual(
+            [item["id"] for item in failed["results"]],
+            [item["id"] for item in baseline["results"]],
+        )
+        self.assertEqual(
+            [item["match_score"] for item in failed["results"]],
+            [item["match_score"] for item in baseline["results"]],
+        )
+        self.assertEqual(
+            [item["final_score"] for item in failed["results"]],
+            [item["final_score"] for item in baseline["results"]],
+        )
+
+    async def test_video_understanding_cancellation_propagates(self):
+        class CancellingApplication:
+            async def enrich_shortlist(self, candidates, *, authorization):
+                raise asyncio.CancelledError
+
+        clip = {
+            "id": "tt:7700000000000000001",
+            "platform": "tiktok",
+            "url": "https://www.tiktok.com/@fixture/video/7700000000000000001",
+        }
+        warnings = []
+
+        with self.assertRaises(asyncio.CancelledError):
+            await clip_engine._video_enrichment_sidecar(
+                CancellingApplication(),
+                [clip],
+                authorization=None,
+                warnings=warnings,
+            )
+
+        self.assertEqual(warnings, [])
 
 
 if __name__ == "__main__":

@@ -6,13 +6,27 @@ Existing app: from clip_api import router  ->  app.include_router(router)
 """
 
 import os
+import shutil
 from pathlib import Path
 from typing import Annotated, List, Literal, Union
 
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 
 import clip_engine
+from video_understanding.application import VideoUnderstandingApplication
+from video_understanding.local_access import (
+    is_direct_loopback_request,
+    trusted_video_authorization,
+)
+from video_understanding.preprocessing import VideoPreprocessor
+from video_understanding.providers.cloudflare_qwen import (
+    QWEN_MODEL_ID,
+    CloudflareQwenVisionGateway,
+    CloudflareQwenVisionProvider,
+)
+from video_understanding.tiktok_locator import TikTokForYouMediaLocator
+from tiktok_search import TIKTOK_PLAYBACK_HOSTS
 
 
 def load_env_file(path: Path) -> None:
@@ -32,6 +46,41 @@ def load_env_file(path: Path) -> None:
 load_env_file(Path(__file__).with_name(".env"))
 
 router = APIRouter(prefix="/api/v1/clip-hunter", tags=["clip-hunter"])
+_DISABLED_VIDEO_UNDERSTANDING = VideoUnderstandingApplication(
+    locator=None,
+    preprocessor=None,
+    provider_gateway=None,
+    allowed_hosts=None,
+)
+
+
+def _create_video_understanding_application() -> VideoUnderstandingApplication:
+    provider_gateway = None
+    provider_model = os.environ.get("VIDEO_UNDERSTANDING_MODEL", QWEN_MODEL_ID)
+    provider_base_url = os.environ.get("VIDEO_UNDERSTANDING_BASE_URL", "")
+    provider_api_key = os.environ.get("VIDEO_UNDERSTANDING_API_KEY", "")
+    if (
+        provider_model == QWEN_MODEL_ID
+        and provider_base_url
+        and provider_api_key
+    ):
+        provider_gateway = CloudflareQwenVisionGateway(
+            CloudflareQwenVisionProvider(
+                base_url=provider_base_url,
+                api_token=provider_api_key,
+            )
+        )
+
+    preprocessor = None
+    if all(shutil.which(binary) for binary in ("ffmpeg", "ffprobe", "bwrap")):
+        preprocessor = VideoPreprocessor()
+
+    return VideoUnderstandingApplication(
+        locator=TikTokForYouMediaLocator(),
+        preprocessor=preprocessor,
+        provider_gateway=provider_gateway,
+        allowed_hosts={"tiktok": tuple(TIKTOK_PLAYBACK_HOSTS)},
+    )
 
 
 FeedbackReason = Literal[
@@ -113,9 +162,38 @@ async def suggest_topics(payload: SuggestionsRequest):
 
 
 @router.post("/search")
-async def search_clips(payload: SearchRequest):
+async def search_clips(payload: SearchRequest, request: Request):
     try:
-        return await clip_engine.run_research(payload.model_dump())
+        middleware_authorization = getattr(
+            request.state,
+            "video_understanding_authorization",
+            None,
+        )
+        if (
+            "tiktok_playwright" in payload.platforms
+            and middleware_authorization is None
+            and not is_direct_loopback_request(request)
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "tiktok_search_local_only",
+                    "message": (
+                        "TikTok For You search is available only to direct "
+                        "loopback clients unless server authentication is configured."
+                    ),
+                },
+            )
+        video_understanding = (
+            getattr(request.app.state, "video_understanding_application", None)
+            or _DISABLED_VIDEO_UNDERSTANDING
+        )
+        authorization = trusted_video_authorization(request)
+        return await clip_engine.run_research(
+            payload.model_dump(),
+            video_understanding=video_understanding,
+            authorization=authorization,
+        )
     except clip_engine.EngineError as exc:
         raise HTTPException(
             status_code=exc.status, detail={"code": exc.code, "message": str(exc)}
@@ -124,3 +202,4 @@ async def search_clips(payload: SearchRequest):
 
 app = FastAPI(title="Clip Hunter API")
 app.include_router(router)
+app.state.video_understanding_application = _create_video_understanding_application()

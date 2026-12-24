@@ -79,7 +79,7 @@ class MediaResolverSecurityTests(unittest.TestCase):
     def resolver(self, dns_resolver=None):
         return SecureMediaResolver(
             _Locator(),
-            allowed_hosts={"test": ("example.test",)},
+            allowed_hosts={"test": ("media.example.test", "cdn.example.test")},
             dns_resolver=dns_resolver or self.public_dns,
         )
 
@@ -126,6 +126,27 @@ class MediaResolverSecurityTests(unittest.TestCase):
         self.assert_denied_target("https://untrusted.example/video.mp4")
         self.assert_denied_target("https://media.example.test:8443/video.mp4")
 
+    def test_unlisted_subdomain_is_rejected_before_dns_resolution(self):
+        dns_calls = []
+
+        async def recording_dns(hostname, _port):
+            dns_calls.append(hostname)
+            return (ipaddress.ip_address("93.184.216.34"),)
+
+        self.assert_denied_target(
+            "https://cdn.media.example.test/video.mp4",
+            recording_dns,
+        )
+        self.assertEqual(dns_calls, [])
+
+    def test_wildcard_allowlist_entries_are_rejected(self):
+        with self.assertRaises(ValueError):
+            SecureMediaResolver(
+                _Locator(),
+                allowed_hosts={"test": ("*.example.test",)},
+                dns_resolver=self.public_dns,
+            )
+
     def test_redirect_revalidates_destination_and_rejects_dns_rebinding(self):
         dns_calls = []
 
@@ -144,7 +165,7 @@ class MediaResolverSecurityTests(unittest.TestCase):
 
         resolver = RedirectingResolver(
             _Locator(),
-            allowed_hosts={"test": ("example.test",)},
+            allowed_hosts={"test": ("media.example.test", "cdn.example.test")},
             dns_resolver=rebinding_dns,
         )
 
@@ -159,11 +180,49 @@ class MediaResolverSecurityTests(unittest.TestCase):
         asyncio.run(resolve())
         self.assertEqual(dns_calls, ["media.example.test", "cdn.example.test"])
 
+    def test_successful_redirect_chain_is_returned_as_provenance(self):
+        class RedirectingResolver(SecureMediaResolver):
+            async def _request_once(self, target, destination, *, deadline):
+                if target.hostname == "media.example.test":
+                    return _HttpResponse(
+                        302,
+                        {"location": "https://cdn.example.test/video.mp4"},
+                        0,
+                    )
+                destination.write_bytes(b"authorized media bytes")
+                return _HttpResponse(
+                    200,
+                    {"content-type": "video/mp4"},
+                    len(b"authorized media bytes"),
+                )
+
+        resolver = RedirectingResolver(
+            _Locator(),
+            allowed_hosts={"test": ("media.example.test", "cdn.example.test")},
+            dns_resolver=self.public_dns,
+        )
+
+        async def resolve():
+            media = await resolver.resolve(_source())
+            try:
+                self.assertEqual(
+                    media.media_host_chain,
+                    ("media.example.test", "cdn.example.test"),
+                )
+                self.assertEqual(
+                    media.media_sha256,
+                    hashlib.sha256(b"authorized media bytes").hexdigest(),
+                )
+            finally:
+                media.close()
+
+        asyncio.run(resolve())
+
     def test_unauthorized_source_fails_before_locator_or_network(self):
         locator = _Locator()
         resolver = SecureMediaResolver(
             locator,
-            allowed_hosts={"test": ("example.test",)},
+            allowed_hosts={"test": ("media.example.test",)},
             dns_resolver=self.public_dns,
         )
 
@@ -178,6 +237,60 @@ class MediaResolverSecurityTests(unittest.TestCase):
         asyncio.run(resolve())
         self.assertEqual(locator.calls, 0)
 
+    def test_authorized_request_still_requires_locator_authorization(self):
+        locator = _Locator(MediaAccessState.ACCESS_DENIED)
+        resolver = SecureMediaResolver(
+            locator,
+            allowed_hosts={"test": ("media.example.test",)},
+            dns_resolver=self.public_dns,
+        )
+
+        async def resolve():
+            with self.assertRaises(MediaResolutionError) as raised:
+                await resolver.resolve(_source())
+            self.assertEqual(
+                raised.exception.status,
+                VideoAnalysisStatus.MEDIA_ACCESS_DENIED,
+            )
+
+        asyncio.run(resolve())
+        self.assertEqual(locator.calls, 1)
+
+    def test_locator_source_mismatch_is_rejected_before_dns(self):
+        dns_calls = []
+
+        class MismatchingLocator(_Locator):
+            async def locate(self, source):
+                location = await super().locate(source)
+                return AuthorizedMediaLocation(
+                    source_id="different-video",
+                    platform=location.platform,
+                    access_state=location.access_state,
+                    provenance_id=location.provenance_id,
+                    media_url=location.media_url,
+                )
+
+        async def recording_dns(hostname, _port):
+            dns_calls.append(hostname)
+            return (ipaddress.ip_address("93.184.216.34"),)
+
+        resolver = SecureMediaResolver(
+            MismatchingLocator(),
+            allowed_hosts={"test": ("media.example.test",)},
+            dns_resolver=recording_dns,
+        )
+
+        async def resolve():
+            with self.assertRaises(MediaResolutionError) as raised:
+                await resolver.resolve(_source())
+            self.assertEqual(
+                raised.exception.failure.code,
+                AnalysisFailureCode.EVIDENCE_INVALID,
+            )
+
+        asyncio.run(resolve())
+        self.assertEqual(dns_calls, [])
+
     def test_redirect_to_unallowlisted_destination_is_rejected(self):
         class RedirectingResolver(SecureMediaResolver):
             async def _request_once(self, _target, _destination, *, deadline):
@@ -189,7 +302,7 @@ class MediaResolverSecurityTests(unittest.TestCase):
 
         resolver = RedirectingResolver(
             _Locator(),
-            allowed_hosts={"test": ("example.test",)},
+            allowed_hosts={"test": ("media.example.test", "cdn.example.test")},
             dns_resolver=self.public_dns,
         )
 
@@ -298,7 +411,14 @@ class MediaResolverTransportTests(unittest.TestCase):
 
         resolver = LocalTestResolver(
             UrlLocator(),
-            allowed_hosts={"test": ("example.test",)},
+            allowed_hosts={
+                "test": (
+                    "media.example.test",
+                    "private.example.test",
+                    "cdn.example.test",
+                    "wrong.example.test",
+                )
+            },
             allowed_ports={
                 host: (self.port,)
                 for host in (
@@ -334,6 +454,10 @@ class MediaResolverTransportTests(unittest.TestCase):
                 self.assertEqual(
                     resolved.media_sha256,
                     hashlib.sha256(response_bytes).hexdigest(),
+                )
+                self.assertEqual(
+                    resolved.media_host_chain,
+                    ("media.example.test",),
                 )
             finally:
                 resolved.close()

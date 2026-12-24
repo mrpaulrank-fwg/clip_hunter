@@ -6,11 +6,13 @@ import hashlib
 import hmac
 import json
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 from uuid import uuid4
 
 from ..contracts import (
+    ClaimModality,
+    EvidenceClaim,
     ProviderExecutionEvidence,
     ProviderAnalysisRequest,
     ProviderCapabilities,
@@ -46,6 +48,7 @@ class ProviderInvocationResult:
     execution_evidence: ProviderExecutionEvidence
     response: ProviderResponse
     capabilities: ProviderCapabilities
+    submitted_request: ProviderAnalysisRequest = field(repr=False)
 
 
 _EXECUTION_EVIDENCE_KEY = secrets.token_bytes(32)
@@ -160,6 +163,38 @@ def is_trusted_execution_evidence(evidence: ProviderExecutionEvidence) -> bool:
     return hmac.compare_digest(evidence.signature, _execution_signature(evidence))
 
 
+def _validate_provider_response(response: ProviderResponse) -> None:
+    if (
+        not isinstance(response, ProviderResponse)
+        or not isinstance(response.response_id, str)
+        or not response.response_id.strip()
+        or not isinstance(response.claims, tuple)
+    ):
+        raise InvalidProviderResponse("Provider returned a malformed response")
+
+    claim_ids = []
+    for claim in response.claims:
+        if (
+            not isinstance(claim, EvidenceClaim)
+            or not isinstance(claim.claim_id, str)
+            or not claim.claim_id.strip()
+            or not isinstance(claim.text, str)
+            or not claim.text.strip()
+            or not isinstance(claim.modality, ClaimModality)
+            or not isinstance(claim.evidence_ids, tuple)
+            or not claim.evidence_ids
+            or any(
+                not isinstance(evidence_id, str) or not evidence_id.strip()
+                for evidence_id in claim.evidence_ids
+            )
+        ):
+            raise InvalidProviderResponse("Provider returned a malformed claim")
+        claim_ids.append(claim.claim_id)
+
+    if len(claim_ids) != len(set(claim_ids)):
+        raise InvalidProviderResponse("Provider returned duplicate claim IDs")
+
+
 async def invoke_provider(
     provider_adapter: VideoUnderstandingProvider,
     request: ProviderAnalysisRequest,
@@ -178,8 +213,7 @@ async def invoke_provider(
         request=request,
     )
     response = await provider_adapter.analyze(request)
-    if not response.response_id.strip():
-        raise InvalidProviderResponse("Provider returned an empty response ID")
+    _validate_provider_response(response)
 
     evidence = ProviderExecutionEvidence(
         invocation_id=uuid4().hex,
@@ -216,6 +250,7 @@ async def invoke_provider(
         execution_evidence=evidence,
         response=response,
         capabilities=capabilities,
+        submitted_request=request,
     )
 
 

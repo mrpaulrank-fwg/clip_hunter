@@ -70,6 +70,7 @@ class ResolvedMedia:
     _temporary_directory: tempfile.TemporaryDirectory = field(
         repr=False, compare=False
     )
+    media_host_chain: tuple[str, ...] = ()
 
     def close(self) -> None:
         self._temporary_directory.cleanup()
@@ -149,7 +150,7 @@ class SecureMediaResolver:
             normalized = host.encode("idna").decode("ascii").casefold().rstrip(".")
         except UnicodeError as exc:
             raise ValueError("Invalid host in media allowlist") from exc
-        if not normalized or "/" in normalized or ":" in normalized:
+        if not normalized or "/" in normalized or ":" in normalized or "*" in normalized:
             raise ValueError("Invalid host in media allowlist")
         return normalized
 
@@ -187,10 +188,7 @@ class SecureMediaResolver:
 
     def _host_allowed(self, hostname: str, platform: str) -> bool:
         allowlist = self._allowed_hosts.get(platform.casefold(), frozenset())
-        return any(
-            hostname == allowed or hostname.endswith("." + allowed)
-            for allowed in allowlist
-        )
+        return hostname in allowlist
 
     async def _validate_target(
         self,
@@ -253,6 +251,22 @@ class SecureMediaResolver:
         return _ValidatedTarget(hostname, port, request_target, tuple(addresses))
 
     async def resolve(self, source: MediaSource) -> ResolvedMedia:
+        if (
+            not isinstance(source, MediaSource)
+            or not isinstance(source.source_id, str)
+            or not source.source_id.strip()
+            or not isinstance(source.platform, str)
+            or not source.platform.strip()
+            or not isinstance(source.provenance_id, str)
+            or not source.provenance_id.strip()
+            or not isinstance(source.access_state, MediaAccessState)
+        ):
+            raise MediaResolutionError(
+                VideoAnalysisStatus.ANALYSIS_FAILED,
+                AnalysisFailureCode.INVALID_REQUEST,
+                "authorization",
+                "Media source identity and provenance are invalid",
+            )
         if source.access_state is not MediaAccessState.AUTHORIZED:
             if source.access_state is MediaAccessState.ACCESS_DENIED:
                 raise MediaResolutionError(
@@ -270,9 +284,16 @@ class SecureMediaResolver:
 
         location = await self._locator.locate(source)
         if (
-            location.source_id != source.source_id
+            not isinstance(location, AuthorizedMediaLocation)
+            or not isinstance(location.source_id, str)
+            or not isinstance(location.platform, str)
+            or not isinstance(location.provenance_id, str)
+            or not location.provenance_id.strip()
+            or not isinstance(location.access_state, MediaAccessState)
+            or not isinstance(location.media_url, str)
+            or not location.media_url.strip()
+            or location.source_id != source.source_id
             or location.platform.casefold() != source.platform.casefold()
-            or not location.provenance_id
         ):
             raise MediaResolutionError(
                 VideoAnalysisStatus.ANALYSIS_FAILED,
@@ -302,10 +323,12 @@ class SecureMediaResolver:
         try:
             deadline = asyncio.get_running_loop().time() + self._timeout_seconds
             current_url = location.media_url
+            media_host_chain = []
             for redirect_count in range(self._max_redirects + 1):
                 target = await self._validate_target(
                     current_url, source.platform, deadline
                 )
+                media_host_chain.append(target.hostname)
                 response = await self._request_once(
                     target,
                     path,
@@ -376,6 +399,7 @@ class SecureMediaResolver:
                     byte_size=response.bytes_written,
                     path=path,
                     _temporary_directory=temporary_directory,
+                    media_host_chain=tuple(media_host_chain),
                 )
                 retain_temporary_directory = True
                 return resolved_media

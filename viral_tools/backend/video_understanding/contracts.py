@@ -49,13 +49,19 @@ class ClaimModality(str, Enum):
 
 
 class AnalysisFailureCode(str, Enum):
+    INVALID_REQUEST = "INVALID_REQUEST"
+    PROVIDER_NOT_CONFIGURED = "PROVIDER_NOT_CONFIGURED"
     MEDIA_UNAVAILABLE = "MEDIA_UNAVAILABLE"
     MEDIA_ACCESS_DENIED = "MEDIA_ACCESS_DENIED"
     UNSUPPORTED_MEDIA = "UNSUPPORTED_MEDIA"
     PROBE_FAILED = "PROBE_FAILED"
     EXTRACTION_FAILED = "EXTRACTION_FAILED"
     PROVIDER_FAILED = "PROVIDER_FAILED"
+    PROVIDER_TIMEOUT = "PROVIDER_TIMEOUT"
+    INVALID_PROVIDER_RESPONSE = "INVALID_PROVIDER_RESPONSE"
+    NEEDS_REVIEW = "NEEDS_REVIEW"
     EVIDENCE_INVALID = "EVIDENCE_INVALID"
+    APPLICATION_FAILED = "APPLICATION_FAILED"
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,6 +272,7 @@ class VideoEvidence:
     model: str | None
     provider_request_id: str | None
     provider_response_id: str | None
+    scene_boundaries: tuple[SceneBoundary, ...]
     claims: tuple[EvidenceClaim, ...]
     metadata: tuple[MetadataEvidence, ...]
     uncertainties: tuple[str, ...]
@@ -279,6 +286,37 @@ class VideoAnalysisResult:
     evidence: VideoEvidence
     rejected_claim_ids: tuple[str, ...] = ()
     needs_visual_check: bool = True
+
+
+class VideoUnderstandingOutcome(str, Enum):
+    SUCCEEDED = "SUCCEEDED"
+    PARTIAL = "PARTIAL"
+    FAILED = "FAILED"
+    NOT_CONFIGURED = "NOT_CONFIGURED"
+    REJECTED = "REJECTED"
+    INVALID_MEDIA = "INVALID_MEDIA"
+    MEDIA_UNAVAILABLE = "MEDIA_UNAVAILABLE"
+    PROVIDER_TIMEOUT = "PROVIDER_TIMEOUT"
+    INVALID_RESPONSE = "INVALID_RESPONSE"
+    NEEDS_REVIEW = "NEEDS_REVIEW"
+
+
+@dataclass(frozen=True, slots=True)
+class VideoUnderstandingRequest:
+    request_id: str
+    source: MediaSource
+    metadata: tuple[MetadataEvidence, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class VideoUnderstandingResult:
+    request_id: str
+    source: MediaSource
+    outcome: VideoUnderstandingOutcome
+    analysis: VideoAnalysisResult | None = None
+    failure: AnalysisFailure | None = None
+    media_resolution_provenance_id: str | None = None
+    media_resolution_hosts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
