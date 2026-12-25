@@ -153,6 +153,14 @@ const WARNING_LABELS = {
   youtube_partial: "YouTube search ខ្លះបរាជ័យ",
   youtube_failed: "YouTube បរាជ័យ",
   tiktok_failed: "TikTok បរាជ័យ",
+  tiktok_apify_failed: "TikTok Apify បរាជ័យ",
+  tiktok_playwright_failed: "TikTok Playwright បរាជ័យ",
+  tiktok_for_you_failed: "មិនអាចទាញ For You បាន",
+  tiktok_fallback_failed: "TikTok search fallback បរាជ័យ",
+  tiktok_favorites_unavailable: "មិនអាចអាន TikTok Favorites data បាន",
+  tiktok_favorites_metadata_partial: "ព័ត៌មានវីដេអូ Favorites ខ្លះមិនអាចទាញបាន",
+  tiktok_taste_cache_failed: "រក្សាទុក Taste profile cache មិនបាន",
+  legacy_tiktok_source: "TikTok ជម្រើសចាស់ត្រូវបានប្តូរទៅ Playwright ដោយមិនហៅ Apify",
   comments_unavailable: "YouTube comments មិនអាចទាញបានសម្រាប់ clip ខ្លះ—AI ប្រើ metadata ជំនួស",
 };
 
@@ -163,8 +171,9 @@ const DEFAULT_STORE = {
   replyLang: "km",
   filters: {
     timeWindow: "7d", topN: 5, minSeconds: 0, maxSeconds: 60, minScore: 70, minViews: 0,
-    singleClipOnly: true, platforms: ["youtube"], region: "", includeComments: true,
+    singleClipOnly: true, platforms: ["tiktok_playwright"], region: "", includeComments: true,
   },
+  learnFromFavorites: true,
   briefs: {},
   excludes: {},
   feedback: {},
@@ -173,12 +182,32 @@ const DEFAULT_STORE = {
   history: [],
 };
 
+const PLATFORM_IDS = ["youtube", "tiktok_apify", "tiktok_playwright"];
+
 /* ---------- helpers ---------- */
 
 function loadStore() {
   try {
     const raw = JSON.parse(window.localStorage.getItem(STORE_KEY)) || {};
-    return { ...DEFAULT_STORE, ...raw, filters: { ...DEFAULT_STORE.filters, ...raw.filters } };
+    const storedPlatforms = raw.filters?.platforms;
+    const platforms = Array.isArray(storedPlatforms)
+      ? storedPlatforms
+        .map((platform) => platform === "tiktok" ? "tiktok_playwright" : platform)
+        .filter((platform) => PLATFORM_IDS.includes(platform))
+      : DEFAULT_STORE.filters.platforms;
+    return {
+      ...DEFAULT_STORE,
+      ...raw,
+      filters: {
+        ...DEFAULT_STORE.filters,
+        ...raw.filters,
+        platforms: (
+          storedPlatforms?.length === 1 && storedPlatforms[0] === "youtube"
+            ? ["tiktok_playwright"]
+            : platforms.length ? platforms : DEFAULT_STORE.filters.platforms
+        ),
+      },
+    };
   } catch {
     return DEFAULT_STORE;
   }
@@ -338,6 +367,7 @@ function buildRequest(text, categoryId, store, overrides, ignoreTimeWords) {
     instruction: briefOf(store, cat),
     exclude_words: splitWords(excludeOf(store, cat)),
     platforms: f.platforms,
+    learn_from_favorites: store.learnFromFavorites !== false,
     time_window: f.timeWindow,
     ignore_time_words: ignoreTimeWords,
     max_seconds: f.maxSeconds,
@@ -412,6 +442,7 @@ function ClipCard({ clip, rank, liked, hidden, saved, onVote, onSave, onCopy }) 
         <div className="ch-score">
           <span>AI match <b>{clip.match_score}</b></span>
           <span className="ch-bar"><span style={{ width: `${clip.match_score}%` }} /></span>
+          {typeof clip.taste_score === "number" ? <span>❤️ Taste <b>{clip.taste_score}</b></span> : null}
           <span>Viral <b>{clip.viral_score}</b></span>
         </div>
       ) : (
@@ -449,7 +480,9 @@ function ClipCard({ clip, rank, liked, hidden, saved, onVote, onSave, onCopy }) 
 
 function PlanPanel({ data, onEditBrief }) {
   const { plan, effective, stats } = data;
-  const queries = [...new Set(effective.platforms.flatMap((p) => (p === "tiktok" ? plan.tiktok_queries : plan.youtube_queries)))];
+  const queries = [...new Set(effective.platforms.flatMap((platform) => (
+    platform === "youtube" ? plan.youtube_queries : plan.tiktok_queries
+  )))];
   return (
     <section className="ch-panel">
       <h2 className="ch-h2">{plan.source === "ai" ? "🧠 AI យល់ថាអ្នកចង់បាន" : "🔤 ស្វែងរកតាមពាក្យគន្លឹះ (មិនបានប្រើ AI)"}</h2>
@@ -779,6 +812,26 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
     const manual = data.plan.youtube_queries.slice(0, 2);
     return (
       <>
+        {data.taste_profile ? (
+          <section className="ch-panel">
+            <h2 className="ch-h2">🎓 Taste ពី Favorites</h2>
+            <p className="ch-meta">
+              Tags៖ {data.taste_profile.top_hashtags?.length
+                ? data.taste_profile.top_hashtags.map((tag) => `#${tag}`).join(" · ")
+                : "មិនទាន់មាន captions/hashtags"}
+            </p>
+            <p className="ch-meta">
+              Creators៖ {data.taste_profile.top_creators?.length
+                ? data.taste_profile.top_creators.join(" · ")
+                : "មិនទាន់មាន creator data"}
+            </p>
+            <p className="ch-meta">
+              Favorites {data.taste_profile.favorite_count} · Median views៖ {data.taste_profile.median_views === null
+                ? "មិនមានក្នុង export"
+                : compact(data.taste_profile.median_views)}
+            </p>
+          </section>
+        ) : null}
         <PlanPanel data={data} onEditBrief={focusBrief} />
         {data.warnings.map((w) => (
           <p className="ch-panel ch-warn" key={w.code + w.detail}>
@@ -942,14 +995,27 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
                 onChange={(e) => setFilter("includeComments", e.target.checked)} />
               ប្រើ top comments របស់ YouTube ជាជំនួយ AI (អាចបន្ថែមដល់ 5 API calls/search)
             </label>
+            <label className="ch-check">
+              <input type="checkbox" checked={store.learnFromFavorites !== false}
+                onChange={(e) => patch({ learnFromFavorites: e.target.checked })} />
+              Learn from my Favorites
+            </label>
+            <p className="ch-meta">
+              ប្រើ local TikTok export ដើម្បីផ្គូផ្គង taste; មិនបើក Favorite tab ទេ។ វីដេអូ Favorite ត្រូវបានដកចេញពី For You results។
+            </p>
             <div className="ch-field">
               <span className="ch-label">Platforms</span>
+              <p className="ch-meta">ជ្រើស TikTok source ដាច់ដោយឡែក។ Apify គិតលុយ; Playwright មិនហៅ Apify ទេ។</p>
               <div className="ch-chips">
                 <button type="button" className="ch-chip" aria-pressed={filters.platforms.includes("youtube")}
                   onClick={() => togglePlatform("youtube")}>YouTube</button>
-                <button type="button" className="ch-chip" aria-pressed={filters.platforms.includes("tiktok")}
-                  onClick={() => togglePlatform("tiktok")}>
-                  TikTok (Apify គិតលុយ){status?.online && !status.tiktok ? " · គ្មាន token" : ""}
+                <button type="button" className="ch-chip" aria-pressed={filters.platforms.includes("tiktok_apify")}
+                  onClick={() => togglePlatform("tiktok_apify")}>
+                  TikTok (Apify · គិតលុយ){status?.online && !status.tiktok_apify ? " · គ្មាន token" : ""}
+                </button>
+                <button type="button" className="ch-chip" aria-pressed={filters.platforms.includes("tiktok_playwright")}
+                  onClick={() => togglePlatform("tiktok_playwright")}>
+                  TikTok (Playwright · មិនប្រើ Apify){status?.online && !status.tiktok_playwright ? " · គ្មាន cookies" : ""}
                 </button>
               </div>
             </div>
@@ -1095,7 +1161,8 @@ export default function ClipHunterTools({ apiBase = "/api/v1/clip-hunter" }) {
       ["Backend API", status?.online, ""],
       ["YouTube Data API", status?.youtube, ""],
       ["AI (LLM)", status?.llm, status?.llm_model || ""],
-      ["TikTok (Apify, optional)", status?.tiktok, ""],
+      ["TikTok (Apify · paid)", status?.tiktok_apify, ""],
+      ["TikTok (Playwright · cookies)", status?.tiktok_playwright, ""],
     ];
     const taught = Object.entries(store.feedback).filter(([, f]) => f.liked.length + f.disliked.length);
     return (

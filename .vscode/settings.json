@@ -1,0 +1,18 @@
+{
+    "python.terminal.useEnvFile": true,
+    "remote.autoForwardPorts": "hybrid",
+    "remote.portsAttributes": {
+        "5173": {
+            "label": "Clip Hunter",
+            "onAutoForward": "openBrowser",
+            "visibility": "private"
+        }
+    },
+    "python-envs.pythonProjects": [
+        {
+            "path": "viral_tools",
+            "envManager": "ms-python.python:venv",
+            "packageManager": "ms-python.python:pip"
+        }
+    ]
+}

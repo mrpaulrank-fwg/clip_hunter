@@ -46,7 +46,7 @@ const apiPort = process.env.CLIP_API_PORT || "8010";
 export default defineConfig({
   esbuild: { jsx: "automatic" },
   server: {
-    host: "127.0.0.1",
+    host: "0.0.0.0",
     port: 5173,
     strictPort: true,
     // Codespaces forwarded URLs end with .app.github.dev
@@ -102,7 +102,11 @@ if ! kill -0 "$API_PID" 2>/dev/null || ! curl -fs "$STATUS_URL" >/dev/null 2>&1;
 fi
 
 echo "✅ API ready: $(curl -fs "$STATUS_URL")"
-echo "👉 Open the PORTS tab, then port 5173. Keep the port Private."
+echo "👉 Port 5173 is configured to auto-forward as Public in VS Code."
+if [ -n "${CODESPACE_NAME:-}" ]; then
+  echo "🌐 Codespaces link: https://${CODESPACE_NAME}-5173.app.github.dev"
+fi
+echo "ℹ️ API port $CLIP_API_PORT is not forwarded directly."
 cd web
 npm run dev
 EOF
@@ -1449,9 +1453,9 @@ bad=0
 chk() { if [ -f "$1" ] && [ "$(wc -l < "$1")" = "$2" ] && [ "$(sha256sum "$1" | cut -c1-64)" = "$3" ]; then echo "✅ created $1 ($2 lines)"; else echo "❌ BAD or missing: $1 (paste was cut off, paste this part again)"; bad=1; fi; }
 chk viral_tools/web/index.html 13 675ddfa86c87cbfade857809149a2fd27cd8a460a3d02cf31a8a595a31a6911d
 chk viral_tools/web/package.json 16 8dd2daa4ab661ad6642d2eb609501af16b3bfba988f98094d93676545e2b2a5f
-chk viral_tools/web/vite.config.js 17 28b98866443decc8e81e4e9f8984fde59efe847a68bc929d6a42147eba5ccc04
+chk viral_tools/web/vite.config.js 17 b05e93e339663f2add858381d6811fb6aa4b08fd414288fa12cdc37e67134131
 chk viral_tools/web/src/main.jsx 5 4730c809548ebc5a2093c29a1f4545d39abae3b1d5e0e4efbea1b27680bb2b33
-chk viral_tools/run.sh 38 e3944c7297c28caac35eae941534ed5259e1dcb9db9e2cb4b5a5f72eca1b15ac
+chk viral_tools/run.sh 42 958be3e7b0c4d73073754f8680d275e198a012b651ce27c631949aa9e37539fc
 chk viral_tools/web/src/tools.jsx 1333 0ff0dd8a5c117f0afda40c8fa96f4cb612a746acb32f7fbe21a2903c26fe4154
 wc -l viral_tools/web/src/*.jsx viral_tools/run.sh
 grep -n "export default function ClipHunterTools" viral_tools/web/src/tools.jsx
